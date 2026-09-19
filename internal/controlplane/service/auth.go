@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/google/uuid"
@@ -114,17 +115,7 @@ func (s *authService) SyncUser(ctx context.Context, req *SyncUserRequest) (*mode
 
 	// Create tenant with a unique subdomain based on email
 	tenantID := uuid.New()
-	// Generate simple subdomain from email username part
-	emailParts := strings.Split(req.Email, "@")
-	emailUsername := emailParts[0]
-	// Keep only first 20 chars of email username to avoid subdomain being too long
-	if len(emailUsername) > 20 {
-		emailUsername = emailUsername[:20]
-	}
-	// Remove any invalid characters and replace with hyphen
-	subdomain := strings.ToLower(strings.ReplaceAll(emailUsername, ".", "-"))
-	// Add UUID suffix for uniqueness (first 8 chars)
-	subdomain = subdomain + "-" + tenantID.String()[:8]
+	subdomain := tenantSubdomain(req.Email, tenantID)
 
 	tenant := &models.Tenant{
 		ID:        tenantID,
@@ -226,4 +217,20 @@ func (s *authService) GetUserTenant(ctx context.Context, clerkUserID string) (*m
 	}
 
 	return tenant, nil
+}
+
+var nonDNSLabel = regexp.MustCompile(`[^a-z0-9]+`)
+
+// tenantSubdomain derives a DNS-safe label from the email's local part
+// (lowercased, runs of anything outside [a-z0-9] collapsed to "-", capped at
+// 20 chars) plus the first 8 chars of the tenant UUID for uniqueness.
+func tenantSubdomain(email string, id uuid.UUID) string {
+	name := nonDNSLabel.ReplaceAllString(strings.ToLower(strings.SplitN(email, "@", 2)[0]), "-")
+	if len(name) > 20 {
+		name = name[:20]
+	}
+	if name = strings.Trim(name, "-"); name == "" {
+		name = "tenant"
+	}
+	return name + "-" + id.String()[:8]
 }
