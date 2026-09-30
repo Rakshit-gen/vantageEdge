@@ -32,9 +32,12 @@ type CreateTenantRequest struct {
 	Settings   map[string]interface{} `json:"settings,omitempty"`
 }
 
+// UpdateTenantRequest is what a tenant may change about itself through
+// PUT /tenants/me. Status is deliberately not here: the gateway refuses
+// traffic for a tenant whose status isn't "active", and a suspended tenant
+// could otherwise set itself back to active.
 type UpdateTenantRequest struct {
 	Name     *string                `json:"name,omitempty"`
-	Status   *string                `json:"status,omitempty"`
 	Settings map[string]interface{} `json:"settings,omitempty"`
 }
 
@@ -72,9 +75,6 @@ func (s *tenantService) UpdateTenant(ctx context.Context, id uuid.UUID, req *Upd
 
 	if req.Name != nil {
 		tenant.Name = *req.Name
-	}
-	if req.Status != nil {
-		tenant.Status = *req.Status
 	}
 	if req.Settings != nil {
 		tenant.Settings = req.Settings
