@@ -117,3 +117,23 @@ func TestProxyRequest_RewritesHostToOrigin(t *testing.T) {
 		t.Errorf("X-Forwarded-Host = %q, want the caller's original host", gotFwdHost)
 	}
 }
+
+func TestProxyRequest_OriginWithTrailingSlash(t *testing.T) {
+	var gotPath string
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+	}))
+	defer origin.Close()
+
+	req := httptest.NewRequest(http.MethodGet, "http://tenant.gateway.example/users/1", nil)
+	rp := NewReverseProxy(5_000_000_000)
+	resp, cancel, err := rp.ProxyRequest(context.Background(), req, &models.Origin{URL: origin.URL + "/"}, nil, 0)
+	if err != nil {
+		t.Fatalf("ProxyRequest: %v", err)
+	}
+	defer cancel()
+	resp.Body.Close()
+	if gotPath != "/users/1" {
+		t.Errorf("origin saw path %q, want /users/1", gotPath)
+	}
+}

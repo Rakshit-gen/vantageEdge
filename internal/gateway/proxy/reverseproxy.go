@@ -81,8 +81,10 @@ func (rp *ReverseProxy) ProxyRequest(
 	// Clone the request
 	proxyReq := req.Clone(ctx)
 
-	// Build the target URL
-	targetURL := origin.URL
+	// Build the target URL. Origins are often saved with a trailing slash
+	// ("https://api.example.com/"); joining that to "/users" as-is gave
+	// "//users", which many servers treat as a different path.
+	targetURL := strings.TrimRight(origin.URL, "/")
 	if pathRewrite != nil {
 		targetURL += pathRewrite.RewritePath(req.URL.Path)
 	} else {
