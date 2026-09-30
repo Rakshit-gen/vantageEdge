@@ -189,11 +189,16 @@ func (l *MemoryLimiter) Allow(_ context.Context, key string, rps float64, burst 
 		burst = 1
 	}
 
+	// The policy is part of the map key: a bucket is built with a fixed
+	// rate and capacity, so keying on the caller alone kept enforcing a
+	// route's old limit after an operator changed it. The old bucket fills
+	// back up and evictStale drops it.
+	bucketKey := fmt.Sprintf("%s|%g|%d", key, rps, burst)
 	l.mu.Lock()
-	bucket, ok := l.buckets[key]
+	bucket, ok := l.buckets[bucketKey]
 	if !ok {
 		bucket = tokenbucket.NewTokenBucket(float64(burst), rps)
-		l.buckets[key] = bucket
+		l.buckets[bucketKey] = bucket
 	}
 	l.mu.Unlock()
 

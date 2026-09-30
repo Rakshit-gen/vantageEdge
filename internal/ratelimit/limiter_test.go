@@ -61,3 +61,21 @@ func TestMemoryLimiter_KeysAreIndependent(t *testing.T) {
 		t.Fatal("expected tenant-b's independent bucket to allow its first request")
 	}
 }
+
+// Raising a route's burst must take effect right away, not after the old
+// bucket happens to be evicted.
+func TestMemoryLimiter_PicksUpChangedPolicy(t *testing.T) {
+	l := NewMemoryLimiter()
+	ctx := context.Background()
+	key := "tenant:route:user"
+
+	if r, _ := l.Allow(ctx, key, 0.001, 1); !r.Allowed {
+		t.Fatal("first request under burst 1 should be allowed")
+	}
+	if r, _ := l.Allow(ctx, key, 0.001, 1); r.Allowed {
+		t.Fatal("second request under burst 1 should be denied")
+	}
+	if r, _ := l.Allow(ctx, key, 0.001, 5); !r.Allowed {
+		t.Fatal("request after raising burst to 5 should be allowed")
+	}
+}
