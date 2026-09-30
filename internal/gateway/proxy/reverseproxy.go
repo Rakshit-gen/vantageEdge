@@ -113,7 +113,7 @@ func (rp *ReverseProxy) ProxyRequest(
 	proxyReq.Host = parsedURL.Host
 
 	// Remove hop-by-hop headers
-	removeHopByHopHeaders(proxyReq)
+	removeHopByHop(proxyReq.Header)
 
 	// Add forwarding headers. Append to (rather than overwrite) any
 	// existing X-Forwarded-For so a chain of proxies is preserved, and
@@ -166,7 +166,7 @@ func (rp *ReverseProxy) WriteResponse(w http.ResponseWriter, resp *http.Response
 	}
 
 	// Remove hop-by-hop headers
-	removeHopByHopHeadersFromWriter(w)
+	removeHopByHop(w.Header())
 
 	// Write status code
 	w.WriteHeader(resp.StatusCode)
@@ -233,38 +233,32 @@ func (pr *PathRewrite) RewritePath(originalPath string) string {
 	return strings.ReplaceAll(originalPath, pr.Pattern, pr.Target)
 }
 
-// removeHopByHopHeaders removes hop-by-hop headers from a request
-func removeHopByHopHeaders(req *http.Request) {
-	hopHeaders := []string{
-		"Connection",
-		"Keep-Alive",
-		"Proxy-Authenticate",
-		"Proxy-Authorization",
-		"TE",
-		"Trailers",
-		"Transfer-Encoding",
-		"Upgrade",
-	}
-
-	for _, header := range hopHeaders {
-		req.Header.Del(header)
-	}
+// hopHeaders are connection-scoped (RFC 9110 section 7.6.1) and must not be
+// forwarded by a proxy. The header is "Trailer"; "Trailers" is a TE value.
+var hopHeaders = []string{
+	"Connection",
+	"Keep-Alive",
+	"Proxy-Authenticate",
+	"Proxy-Authorization",
+	"Proxy-Connection",
+	"TE",
+	"Trailer",
+	"Transfer-Encoding",
+	"Upgrade",
 }
 
-// removeHopByHopHeadersFromWriter removes hop-by-hop headers from response writer
-func removeHopByHopHeadersFromWriter(w http.ResponseWriter) {
-	hopHeaders := []string{
-		"Connection",
-		"Keep-Alive",
-		"Proxy-Authenticate",
-		"Proxy-Authorization",
-		"TE",
-		"Trailers",
-		"Transfer-Encoding",
-		"Upgrade",
+// removeHopByHop deletes the standard hop-by-hop headers plus any header the
+// sender named in Connection (e.g. "Connection: X-Session-Token"), which is
+// how a client or origin marks a custom header as meant for this hop only.
+func removeHopByHop(h http.Header) {
+	for _, v := range h.Values("Connection") {
+		for _, name := range strings.Split(v, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				h.Del(name)
+			}
+		}
 	}
-
-	for _, header := range hopHeaders {
-		w.Header().Del(header)
+	for _, name := range hopHeaders {
+		h.Del(name)
 	}
 }

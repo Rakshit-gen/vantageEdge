@@ -137,3 +137,22 @@ func TestProxyRequest_OriginWithTrailingSlash(t *testing.T) {
 		t.Errorf("origin saw path %q, want /users/1", gotPath)
 	}
 }
+
+func TestRemoveHopByHop(t *testing.T) {
+	h := http.Header{
+		"Connection":       {"keep-alive, X-Hop-Token"},
+		"X-Hop-Token":      {"secret"},
+		"Trailer":          {"X-Checksum"},
+		"Proxy-Connection": {"keep-alive"},
+		"X-Kept":           {"yes"},
+	}
+	removeHopByHop(h)
+	for _, gone := range []string{"Connection", "X-Hop-Token", "Trailer", "Proxy-Connection"} {
+		if h.Get(gone) != "" {
+			t.Errorf("%s was forwarded", gone)
+		}
+	}
+	if h.Get("X-Kept") != "yes" {
+		t.Error("an end-to-end header was stripped")
+	}
+}
