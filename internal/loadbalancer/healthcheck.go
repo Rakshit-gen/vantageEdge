@@ -70,26 +70,34 @@ func (hc *HealthChecker) EnsureMonitored(origins []*models.Origin) {
 	}
 }
 
-// monitorOrigin checks one origin immediately, then on every tick, until
-// Stop is called. It re-reads the origin's config each time: an operator
-// who fixes an origin's URL or health path shouldn't have to restart the
-// gateway before the probe follows.
+// monitorOrigin checks one origin immediately, then again after each
+// interval, until Stop is called. It re-reads the origin's config each time:
+// an operator who fixes an origin's URL, health path or interval shouldn't
+// have to restart the gateway before the probe follows.
 func (hc *HealthChecker) monitorOrigin(id string) {
-	ticker := time.NewTicker(hc.checkInterval)
-	defer ticker.Stop()
-
 	for {
 		hc.mu.RLock()
 		origin := hc.latest[id]
 		hc.mu.RUnlock()
 		hc.checkOriginHealth(origin)
 
+		timer := time.NewTimer(hc.intervalFor(origin))
 		select {
 		case <-hc.stopChan:
+			timer.Stop()
 			return
-		case <-ticker.C:
+		case <-timer.C:
 		}
 	}
+}
+
+// intervalFor is the origin's own health_check_interval (seconds) when set,
+// otherwise the gateway-wide default.
+func (hc *HealthChecker) intervalFor(origin *models.Origin) time.Duration {
+	if origin.HealthCheckInterval > 0 {
+		return time.Duration(origin.HealthCheckInterval) * time.Second
+	}
+	return hc.checkInterval
 }
 
 // Stop stops the health checker

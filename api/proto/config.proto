@@ -78,4 +78,6 @@ message OriginConfig {
   int32 weight = 3;
   int32 timeout_seconds = 4;
   string health_check_path = 5;
+  // Seconds between health probes; 0 means use the gateway's default.
+  int32 health_check_interval_seconds = 6;
 }

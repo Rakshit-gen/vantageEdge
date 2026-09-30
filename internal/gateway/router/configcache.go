@@ -226,12 +226,13 @@ func toTenantConfig(pb *configpb.TenantConfig) (*tenantConfig, error) {
 				continue
 			}
 			origins = append(origins, &models.Origin{
-				ID:              originID,
-				TenantID:        tenantID,
-				URL:             o.Url,
-				Weight:          int(o.Weight),
-				TimeoutSeconds:  int(o.TimeoutSeconds),
-				HealthCheckPath: o.HealthCheckPath,
+				ID:                  originID,
+				TenantID:            tenantID,
+				URL:                 o.Url,
+				Weight:              int(o.Weight),
+				TimeoutSeconds:      int(o.TimeoutSeconds),
+				HealthCheckPath:     o.HealthCheckPath,
+				HealthCheckInterval: int(o.HealthCheckIntervalSeconds),
 			})
 		}
 		cfg.origins[routeID] = origins

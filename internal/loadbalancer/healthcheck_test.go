@@ -50,3 +50,14 @@ func TestMonitorFollowsUpdatedOriginConfig(t *testing.T) {
 		t.Fatalf("probe never moved to the updated health path (good=%d bad=%d)", goodHits.Load(), badHits.Load())
 	}
 }
+
+func TestIntervalFor(t *testing.T) {
+	hc := NewHealthChecker(logger.New("error", "json"), time.Minute)
+	defer hc.Stop()
+	if got := hc.intervalFor(&models.Origin{HealthCheckInterval: 5}); got != 5*time.Second {
+		t.Errorf("origin interval 5 -> %v, want 5s", got)
+	}
+	if got := hc.intervalFor(&models.Origin{}); got != time.Minute {
+		t.Errorf("unset interval -> %v, want the 1m default", got)
+	}
+}

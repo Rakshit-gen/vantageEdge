@@ -393,8 +393,10 @@ type OriginConfig struct {
 	Weight          int32                  `protobuf:"varint,3,opt,name=weight,proto3" json:"weight,omitempty"`
 	TimeoutSeconds  int32                  `protobuf:"varint,4,opt,name=timeout_seconds,json=timeoutSeconds,proto3" json:"timeout_seconds,omitempty"`
 	HealthCheckPath string                 `protobuf:"bytes,5,opt,name=health_check_path,json=healthCheckPath,proto3" json:"health_check_path,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Seconds between health probes; 0 means use the gateway's default.
+	HealthCheckIntervalSeconds int32 `protobuf:"varint,6,opt,name=health_check_interval_seconds,json=healthCheckIntervalSeconds,proto3" json:"health_check_interval_seconds,omitempty"`
+	unknownFields              protoimpl.UnknownFields
+	sizeCache                  protoimpl.SizeCache
 }
 
 func (x *OriginConfig) Reset() {
@@ -462,6 +464,13 @@ func (x *OriginConfig) GetHealthCheckPath() string {
 	return ""
 }
 
+func (x *OriginConfig) GetHealthCheckIntervalSeconds() int32 {
+	if x != nil {
+		return x.HealthCheckIntervalSeconds
+	}
+	return 0
+}
+
 var File_api_proto_config_proto protoreflect.FileDescriptor
 
 const file_api_proto_config_proto_rawDesc = "" +
@@ -495,13 +504,14 @@ const file_api_proto_config_proto_rawDesc = "" +
 	"\x0ftimeout_seconds\x18\x0e \x01(\x05R\x0etimeoutSeconds\x12%\n" +
 	"\x0eretry_attempts\x18\x0f \x01(\x05R\rretryAttempts\x12=\n" +
 	"\aorigins\x18\x10 \x03(\v2#.vantageedge.config.v1.OriginConfigR\aorigins\x12%\n" +
-	"\x0eload_balancing\x18\x11 \x01(\tR\rloadBalancing\"\x9d\x01\n" +
+	"\x0eload_balancing\x18\x11 \x01(\tR\rloadBalancing\"\xe0\x01\n" +
 	"\fOriginConfig\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x10\n" +
 	"\x03url\x18\x02 \x01(\tR\x03url\x12\x16\n" +
 	"\x06weight\x18\x03 \x01(\x05R\x06weight\x12'\n" +
 	"\x0ftimeout_seconds\x18\x04 \x01(\x05R\x0etimeoutSeconds\x12*\n" +
-	"\x11health_check_path\x18\x05 \x01(\tR\x0fhealthCheckPath2\xec\x01\n" +
+	"\x11health_check_path\x18\x05 \x01(\tR\x0fhealthCheckPath\x12A\n" +
+	"\x1dhealth_check_interval_seconds\x18\x06 \x01(\x05R\x1ahealthCheckIntervalSeconds2\xec\x01\n" +
 	"\rConfigService\x12e\n" +
 	"\x0fGetTenantConfig\x12-.vantageedge.config.v1.GetTenantConfigRequest\x1a#.vantageedge.config.v1.TenantConfig\x12t\n" +
 	"\x13StreamConfigUpdates\x121.vantageedge.config.v1.StreamConfigUpdatesRequest\x1a(.vantageedge.config.v1.ConfigUpdateEvent0\x01B<Z:github.com/vantageedge/backend/api/proto/configpb;configpbb\x06proto3"

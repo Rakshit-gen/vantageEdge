@@ -84,11 +84,12 @@ func toRouteConfig(route *models.Route, origins []*models.Origin) *configpb.Rout
 	pbOrigins := make([]*configpb.OriginConfig, 0, len(origins))
 	for _, o := range origins {
 		pbOrigins = append(pbOrigins, &configpb.OriginConfig{
-			Id:              o.ID.String(),
-			Url:             o.URL,
-			Weight:          int32(o.Weight),
-			TimeoutSeconds:  int32(o.TimeoutSeconds),
-			HealthCheckPath: o.HealthCheckPath,
+			Id:                         o.ID.String(),
+			Url:                        o.URL,
+			Weight:                     int32(o.Weight),
+			TimeoutSeconds:             int32(o.TimeoutSeconds),
+			HealthCheckPath:            o.HealthCheckPath,
+			HealthCheckIntervalSeconds: int32(o.HealthCheckInterval),
 		})
 	}
 
