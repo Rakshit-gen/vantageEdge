@@ -18,8 +18,9 @@ type HealthChecker struct {
 	client         *http.Client
 	checkInterval  time.Duration
 	checkTimeout   time.Duration
-	healthStatuses map[string]bool // origin_id -> is_healthy
-	monitored      map[string]bool // origin_id -> a monitoring goroutine already exists for it
+	healthStatuses map[string]bool           // origin_id -> is_healthy
+	monitored      map[string]bool           // origin_id -> a monitoring goroutine already exists for it
+	latest         map[string]*models.Origin // origin_id -> newest config seen by EnsureMonitored
 	stopChan       chan struct{}
 }
 
@@ -30,6 +31,7 @@ func NewHealthChecker(log *logger.Logger, interval time.Duration) *HealthChecker
 		checkTimeout:   5 * time.Second,
 		healthStatuses: make(map[string]bool),
 		monitored:      make(map[string]bool),
+		latest:         make(map[string]*models.Origin),
 		stopChan:       make(chan struct{}),
 		client: &http.Client{
 			Timeout: 5 * time.Second,
@@ -55,6 +57,7 @@ func (hc *HealthChecker) EnsureMonitored(origins []*models.Origin) {
 	var toStart []*models.Origin
 	for _, origin := range origins {
 		id := origin.ID.String()
+		hc.latest[id] = origin
 		if !hc.monitored[id] {
 			hc.monitored[id] = true
 			toStart = append(toStart, origin)
@@ -63,24 +66,28 @@ func (hc *HealthChecker) EnsureMonitored(origins []*models.Origin) {
 	hc.mu.Unlock()
 
 	for _, origin := range toStart {
-		go hc.monitorOrigin(origin)
+		go hc.monitorOrigin(origin.ID.String())
 	}
 }
 
 // monitorOrigin checks one origin immediately, then on every tick, until
-// Stop is called.
-func (hc *HealthChecker) monitorOrigin(origin *models.Origin) {
-	hc.checkOriginHealth(origin)
-
+// Stop is called. It re-reads the origin's config each time: an operator
+// who fixes an origin's URL or health path shouldn't have to restart the
+// gateway before the probe follows.
+func (hc *HealthChecker) monitorOrigin(id string) {
 	ticker := time.NewTicker(hc.checkInterval)
 	defer ticker.Stop()
 
 	for {
+		hc.mu.RLock()
+		origin := hc.latest[id]
+		hc.mu.RUnlock()
+		hc.checkOriginHealth(origin)
+
 		select {
 		case <-hc.stopChan:
 			return
 		case <-ticker.C:
-			hc.checkOriginHealth(origin)
 		}
 	}
 }

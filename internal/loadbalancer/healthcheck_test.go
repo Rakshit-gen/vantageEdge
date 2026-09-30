@@ -1,9 +1,15 @@
 package loadbalancer
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/vantageedge/backend/internal/models"
+	"github.com/vantageedge/backend/pkg/logger"
 )
 
 func TestHealthCheckURL(t *testing.T) {
@@ -15,5 +21,32 @@ func TestHealthCheckURL(t *testing.T) {
 		if got := healthCheckURL(&models.Origin{URL: tt.url, HealthCheckPath: tt.path}); got != tt.want {
 			t.Errorf("healthCheckURL(%q, %q) = %q, want %q", tt.url, tt.path, got, tt.want)
 		}
+	}
+}
+
+func TestMonitorFollowsUpdatedOriginConfig(t *testing.T) {
+	var badHits, goodHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/new-health" {
+			goodHits.Add(1)
+			return
+		}
+		badHits.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	hc := NewHealthChecker(logger.New("error", "json"), 10*time.Millisecond)
+	defer hc.Stop()
+	id := uuid.New()
+	hc.EnsureMonitored([]*models.Origin{{ID: id, URL: srv.URL, HealthCheckPath: "/old-health"}})
+	hc.EnsureMonitored([]*models.Origin{{ID: id, URL: srv.URL, HealthCheckPath: "/new-health"}})
+
+	deadline := time.Now().Add(2 * time.Second)
+	for !hc.IsHealthy(id.String()) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !hc.IsHealthy(id.String()) || goodHits.Load() == 0 {
+		t.Fatalf("probe never moved to the updated health path (good=%d bad=%d)", goodHits.Load(), badHits.Load())
 	}
 }
