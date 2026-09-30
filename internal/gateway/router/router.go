@@ -422,10 +422,13 @@ func (g *Gateway) rateLimitKey(r *http.Request, route *models.Route, tenantID uu
 // belonging to another tenant), so the header can't reach a tenant's
 // protected routes.
 func resolveSubdomain(r *http.Request) (string, error) {
-	if s := r.Header.Get("X-Tenant-Subdomain"); s != "" {
-		return s, nil
+	// Hostnames are case-insensitive and tenant subdomains are stored in
+	// lowercase, so "Acme.example.com" must resolve to the same tenant.
+	if s := strings.TrimSpace(r.Header.Get("X-Tenant-Subdomain")); s != "" {
+		return strings.ToLower(s), nil
 	}
-	return subdomainFromHost(r.Host)
+	sub, err := subdomainFromHost(r.Host)
+	return strings.ToLower(sub), err
 }
 
 func subdomainFromHost(host string) (string, error) {

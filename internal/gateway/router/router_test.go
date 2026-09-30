@@ -41,6 +41,8 @@ func TestResolveSubdomain(t *testing.T) {
 		{name: "header overrides host", host: "vantageedge-gateway.onrender.com", header: "acme", want: "acme"},
 		{name: "header used when host has no subdomain", host: "localhost:8000", header: "acme", want: "acme"},
 		{name: "no header and unusable host", host: "localhost", wantErr: true},
+		{name: "mixed-case host", host: "Acme.VantageEdge.dev", want: "acme"},
+		{name: "mixed-case header", host: "localhost:8000", header: " ACME ", want: "acme"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
