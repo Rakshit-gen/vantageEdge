@@ -151,18 +151,12 @@ func (g *Gateway) handleRequest(w http.ResponseWriter, r *http.Request) {
 	route, pool, tenantID, err := g.configCache.Match(ctx, subdomain, r.URL.Path, r.Method)
 	if err != nil {
 		span.SetAttributes(attribute.String("tenant.id", tenantID.String()))
-		switch {
-		case errors.Is(err, ErrTenantNotFound):
-			http.Error(w, "Unknown tenant", http.StatusNotFound)
-		case errors.Is(err, ErrTenantSuspended):
-			http.Error(w, "Tenant suspended", http.StatusForbidden)
-		case errors.Is(err, ErrNoMatchingRoute):
-			http.Error(w, "Route not found", http.StatusNotFound)
-		default:
+		status, msg := matchErrorStatus(err)
+		if status == http.StatusServiceUnavailable {
 			g.logger.Error().Err(err).Msg("Failed to fetch tenant config from control plane")
-			http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
 		}
-		g.logRequest(tenantID, nil, r, http.StatusNotFound, time.Since(start), false, false, "")
+		http.Error(w, msg, status)
+		g.logRequest(tenantID, nil, r, status, time.Since(start), false, false, "")
 		span.SetStatus(codes.Error, err.Error())
 		return
 	}
@@ -227,6 +221,22 @@ func (g *Gateway) handleRequest(w http.ResponseWriter, r *http.Request) {
 	span.SetAttributes(attribute.Int("http.status_code", statusCode))
 	if statusCode >= 500 {
 		span.SetStatus(codes.Error, fmt.Sprintf("origin returned %d", statusCode))
+	}
+}
+
+// matchErrorStatus maps a ConfigCache.Match error to the response sent to
+// the caller. The request log records the same status, so suspended tenants
+// and control-plane outages don't show up in analytics as 404s.
+func matchErrorStatus(err error) (int, string) {
+	switch {
+	case errors.Is(err, ErrTenantNotFound):
+		return http.StatusNotFound, "Unknown tenant"
+	case errors.Is(err, ErrTenantSuspended):
+		return http.StatusForbidden, "Tenant suspended"
+	case errors.Is(err, ErrNoMatchingRoute):
+		return http.StatusNotFound, "Route not found"
+	default:
+		return http.StatusServiceUnavailable, "Service unavailable"
 	}
 }
 

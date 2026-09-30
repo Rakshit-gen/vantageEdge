@@ -1,6 +1,7 @@
 package router
 
 import (
+	"errors"
 	"net/http"
 	"testing"
 )
@@ -71,5 +72,18 @@ func TestShouldStore(t *testing.T) {
 	}
 	if shouldStore(http.MethodGet, &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}}) {
 		t.Error("a 404 should not be stored")
+	}
+}
+
+func TestMatchErrorStatus(t *testing.T) {
+	for err, want := range map[error]int{
+		ErrTenantNotFound:                http.StatusNotFound,
+		ErrTenantSuspended:               http.StatusForbidden,
+		ErrNoMatchingRoute:               http.StatusNotFound,
+		errors.New("control plane down"): http.StatusServiceUnavailable,
+	} {
+		if got, _ := matchErrorStatus(err); got != want {
+			t.Errorf("matchErrorStatus(%v) = %d, want %d", err, got, want)
+		}
 	}
 }
