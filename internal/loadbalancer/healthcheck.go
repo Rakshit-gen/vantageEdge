@@ -2,6 +2,7 @@ package loadbalancer
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -116,6 +117,9 @@ func (hc *HealthChecker) CheckHealth(ctx context.Context, origin *models.Origin)
 		return false
 	}
 	defer resp.Body.Close()
+	// Drain (a bounded amount of) the body so the connection goes back to
+	// the pool; closing it unread makes every probe open a new connection.
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 
 	isHealthy := resp.StatusCode >= 200 && resp.StatusCode < 300
 	return isHealthy
