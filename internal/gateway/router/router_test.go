@@ -58,3 +58,16 @@ func TestResolveSubdomain(t *testing.T) {
 		})
 	}
 }
+
+func TestShouldStore(t *testing.T) {
+	ok := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}}
+	if !shouldStore(http.MethodGet, ok) {
+		t.Error("a plain 200 GET should be stored")
+	}
+	if shouldStore(http.MethodHead, ok) {
+		t.Error("a HEAD response must not be stored: its empty body would be replayed to GET")
+	}
+	if shouldStore(http.MethodGet, &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}}) {
+		t.Error("a 404 should not be stored")
+	}
+}

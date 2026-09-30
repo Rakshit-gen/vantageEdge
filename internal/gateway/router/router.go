@@ -289,7 +289,7 @@ func (g *Gateway) proxyToOrigin(w http.ResponseWriter, r *http.Request, route *m
 			continue
 		}
 
-		if cacheable && resp.StatusCode == http.StatusOK && cacheableResponse(resp) {
+		if cacheable && shouldStore(r.Method, resp) {
 			g.writeAndCacheResponse(w, resp, route, cacheKey)
 		} else {
 			g.proxy.WriteResponse(w, resp)
@@ -340,6 +340,14 @@ func (g *Gateway) writeAndCacheResponse(w http.ResponseWriter, resp *http.Respon
 	}, time.Duration(route.CacheTTLSeconds)*time.Second)
 
 	g.proxy.WriteResponse(w, resp)
+}
+
+// shouldStore decides whether an origin response goes into the cache. Only
+// GET responses are stored: HEAD shares GET's cache key, and a stored HEAD
+// response has an empty body, so the next GET would be served that empty
+// body as a HIT. A HEAD can still be answered from a stored GET response.
+func shouldStore(method string, resp *http.Response) bool {
+	return method == http.MethodGet && resp.StatusCode == http.StatusOK && cacheableResponse(resp)
 }
 
 // cacheableResponse rejects responses that must not be stored or replayed
