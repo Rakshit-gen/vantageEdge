@@ -21,6 +21,8 @@ type HealthChecker struct {
 	healthStatuses map[string]bool           // origin_id -> is_healthy
 	monitored      map[string]bool           // origin_id -> a monitoring goroutine already exists for it
 	latest         map[string]*models.Origin // origin_id -> newest config seen by EnsureMonitored
+	lastSeen       map[string]time.Time      // origin_id -> last EnsureMonitored call that included it
+	idleAfter      time.Duration             // stop monitoring an origin no request has used for this long
 	stopChan       chan struct{}
 }
 
@@ -32,6 +34,8 @@ func NewHealthChecker(log *logger.Logger, interval time.Duration) *HealthChecker
 		healthStatuses: make(map[string]bool),
 		monitored:      make(map[string]bool),
 		latest:         make(map[string]*models.Origin),
+		lastSeen:       make(map[string]time.Time),
+		idleAfter:      30 * time.Minute,
 		stopChan:       make(chan struct{}),
 		client: &http.Client{
 			Timeout: 5 * time.Second,
@@ -58,6 +62,7 @@ func (hc *HealthChecker) EnsureMonitored(origins []*models.Origin) {
 	for _, origin := range origins {
 		id := origin.ID.String()
 		hc.latest[id] = origin
+		hc.lastSeen[id] = time.Now()
 		if !hc.monitored[id] {
 			hc.monitored[id] = true
 			toStart = append(toStart, origin)
@@ -76,9 +81,20 @@ func (hc *HealthChecker) EnsureMonitored(origins []*models.Origin) {
 // have to restart the gateway before the probe follows.
 func (hc *HealthChecker) monitorOrigin(id string) {
 	for {
-		hc.mu.RLock()
+		// An origin that was deleted, or moved out of every route's pool,
+		// stops showing up in EnsureMonitored. Without this its goroutine
+		// kept probing it for the life of the process.
+		hc.mu.Lock()
 		origin := hc.latest[id]
-		hc.mu.RUnlock()
+		if time.Since(hc.lastSeen[id]) > hc.idleAfter {
+			delete(hc.monitored, id)
+			delete(hc.latest, id)
+			delete(hc.lastSeen, id)
+			delete(hc.healthStatuses, id)
+			hc.mu.Unlock()
+			return
+		}
+		hc.mu.Unlock()
 		hc.checkOriginHealth(origin)
 
 		timer := time.NewTimer(hc.intervalFor(origin))

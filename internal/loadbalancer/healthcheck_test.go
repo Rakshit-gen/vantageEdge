@@ -61,3 +61,28 @@ func TestIntervalFor(t *testing.T) {
 		t.Errorf("unset interval -> %v, want the 1m default", got)
 	}
 }
+
+func TestMonitorStopsForUnusedOrigin(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))
+	defer srv.Close()
+
+	hc := NewHealthChecker(logger.New("error", "json"), 5*time.Millisecond)
+	defer hc.Stop()
+	hc.idleAfter = 20 * time.Millisecond
+	id := uuid.New()
+	hc.EnsureMonitored([]*models.Origin{{ID: id, URL: srv.URL, HealthCheckPath: "/h"}})
+
+	time.Sleep(100 * time.Millisecond)
+	hc.mu.RLock()
+	still := hc.monitored[id.String()]
+	hc.mu.RUnlock()
+	if still {
+		t.Fatal("origin is still monitored after going unused past idleAfter")
+	}
+	settled := hits.Load()
+	time.Sleep(50 * time.Millisecond)
+	if hits.Load() != settled {
+		t.Fatal("probes continued after the monitor should have exited")
+	}
+}
