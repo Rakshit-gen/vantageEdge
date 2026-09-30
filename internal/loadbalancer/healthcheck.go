@@ -3,6 +3,7 @@ package loadbalancer
 import (
 	"context"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -102,7 +103,7 @@ func (hc *HealthChecker) CheckHealth(ctx context.Context, origin *models.Origin)
 		return true // No health check configured
 	}
 
-	url := origin.URL + origin.HealthCheckPath
+	url := healthCheckURL(origin)
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		hc.logger.Error().Err(err).Str("origin_id", origin.ID.String()).Msg("Failed to create health check request")
@@ -118,6 +119,13 @@ func (hc *HealthChecker) CheckHealth(ctx context.Context, origin *models.Origin)
 
 	isHealthy := resp.StatusCode >= 200 && resp.StatusCode < 300
 	return isHealthy
+}
+
+// healthCheckURL joins the origin URL and health path with exactly one
+// slash, the same way the proxy builds request URLs, so an origin saved as
+// "https://api.example.com/" with path "/health" isn't probed at "//health".
+func healthCheckURL(origin *models.Origin) string {
+	return strings.TrimRight(origin.URL, "/") + "/" + strings.TrimLeft(origin.HealthCheckPath, "/")
 }
 
 // runHealthChecks periodically checks the health of origins
