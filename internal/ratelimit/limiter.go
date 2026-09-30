@@ -203,10 +203,12 @@ func (l *MemoryLimiter) Allow(_ context.Context, key string, rps float64, burst 
 	l.mu.Unlock()
 
 	allowed := bucket.Allow(1)
-	remaining := int(bucket.GetAvailableTokens())
-	result := Result{Allowed: allowed, Remaining: remaining}
+	available := bucket.GetAvailableTokens()
+	result := Result{Allowed: allowed, Remaining: int(available)}
 	if !allowed {
-		result.RetryAfter = time.Duration(1.0/rps*1000) * time.Millisecond
+		// Time until one whole token is back, like the Redis limiter, not a
+		// full refill interval regardless of how much is already refilled.
+		result.RetryAfter = time.Duration((1-available)/rps*1000) * time.Millisecond
 	}
 	return result, nil
 }

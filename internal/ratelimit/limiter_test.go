@@ -3,6 +3,7 @@ package ratelimit
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 func TestMemoryLimiter_AllowsUpToBurstThenBlocks(t *testing.T) {
@@ -77,5 +78,21 @@ func TestMemoryLimiter_PicksUpChangedPolicy(t *testing.T) {
 	}
 	if r, _ := l.Allow(ctx, key, 0.001, 5); !r.Allowed {
 		t.Fatal("request after raising burst to 5 should be allowed")
+	}
+}
+
+func TestMemoryLimiter_RetryAfterCountsPartialRefill(t *testing.T) {
+	l := NewMemoryLimiter()
+	ctx := context.Background()
+	const rps, burst = 10.0, 1 // one token every 100ms
+
+	l.Allow(ctx, "k", rps, burst)
+	time.Sleep(60 * time.Millisecond) // about 0.6 of a token back
+	r, _ := l.Allow(ctx, "k", rps, burst)
+	if r.Allowed {
+		t.Skip("scheduler slept past a full token; nothing to check")
+	}
+	if r.RetryAfter <= 0 || r.RetryAfter >= 60*time.Millisecond {
+		t.Fatalf("RetryAfter = %v, want under 60ms (the rest of the token), not the full 100ms", r.RetryAfter)
 	}
 }
