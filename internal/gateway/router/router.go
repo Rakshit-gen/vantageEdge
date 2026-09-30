@@ -168,6 +168,7 @@ func (g *Gateway) handleRequest(w http.ResponseWriter, r *http.Request) {
 		g.logger.Debug().Err(err).Str("route_id", route.ID.String()).Msg("Authentication failed")
 		w.Header().Set("WWW-Authenticate", `Bearer`)
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		g.observe(tenantID, route, r, http.StatusUnauthorized, time.Since(start))
 		g.logRequest(tenantID, &route.ID, r, http.StatusUnauthorized, time.Since(start), false, false, "")
 		return
 	}
@@ -178,6 +179,7 @@ func (g *Gateway) handleRequest(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Retry-After", fmt.Sprintf("%d", int(retryAfter.Seconds())+1))
 			http.Error(w, "Rate limit exceeded", http.StatusTooManyRequests)
 			g.metrics.RateLimited.WithLabelValues(tenantID.String(), route.ID.String()).Inc()
+			g.observe(tenantID, route, r, http.StatusTooManyRequests, time.Since(start))
 			g.logRequest(tenantID, &route.ID, r, http.StatusTooManyRequests, time.Since(start), false, true, identity.Method)
 			return
 		}
@@ -191,6 +193,7 @@ func (g *Gateway) handleRequest(w http.ResponseWriter, r *http.Request) {
 		if cached, ok := g.cache.Get(ctx, cacheKey); ok {
 			g.writeCachedResponse(w, cached)
 			g.metrics.CacheResults.WithLabelValues(tenantID.String(), route.ID.String(), "hit").Inc()
+			g.observe(tenantID, route, r, cached.StatusCode, time.Since(start))
 			g.logRequest(tenantID, &route.ID, r, cached.StatusCode, time.Since(start), true, false, identity.Method)
 			return
 		}
@@ -200,6 +203,7 @@ func (g *Gateway) handleRequest(w http.ResponseWriter, r *http.Request) {
 	if len(pool) == 0 {
 		g.logger.Error().Str("route_id", route.ID.String()).Msg("No origins configured for route")
 		http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
+		g.observe(tenantID, route, r, http.StatusServiceUnavailable, time.Since(start))
 		g.logRequest(tenantID, &route.ID, r, http.StatusServiceUnavailable, time.Since(start), false, false, identity.Method)
 		return
 	}
@@ -214,14 +218,21 @@ func (g *Gateway) handleRequest(w http.ResponseWriter, r *http.Request) {
 	statusCode := g.proxyToOrigin(w, r, route, healthyPool, cacheable, cacheKey, tenantID)
 
 	duration := time.Since(start)
-	g.metrics.RequestsTotal.WithLabelValues(tenantID.String(), route.ID.String(), r.Method, strconv.Itoa(statusCode)).Inc()
-	g.metrics.RequestDuration.WithLabelValues(tenantID.String(), route.ID.String()).Observe(duration.Seconds())
+	g.observe(tenantID, route, r, statusCode, duration)
 	g.logRequest(tenantID, &route.ID, r, statusCode, duration, false, false, identity.Method)
 
 	span.SetAttributes(attribute.Int("http.status_code", statusCode))
 	if statusCode >= 500 {
 		span.SetStatus(codes.Error, fmt.Sprintf("origin returned %d", statusCode))
 	}
+}
+
+// observe records a finished request in the requests_total and duration
+// metrics. Every path that answers a matched route goes through here, so
+// cache hits, 401s and 429s are counted along with proxied requests.
+func (g *Gateway) observe(tenantID uuid.UUID, route *models.Route, r *http.Request, status int, d time.Duration) {
+	g.metrics.RequestsTotal.WithLabelValues(tenantID.String(), route.ID.String(), r.Method, strconv.Itoa(status)).Inc()
+	g.metrics.RequestDuration.WithLabelValues(tenantID.String(), route.ID.String()).Observe(d.Seconds())
 }
 
 // matchErrorStatus maps a ConfigCache.Match error to the response sent to

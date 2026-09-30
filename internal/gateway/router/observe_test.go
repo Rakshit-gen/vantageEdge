@@ -1,0 +1,31 @@
+package router
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	dto "github.com/prometheus/client_model/go"
+	"github.com/vantageedge/backend/internal/models"
+	"github.com/vantageedge/backend/internal/observability"
+)
+
+func TestObserveCountsRequest(t *testing.T) {
+	g := &Gateway{metrics: observability.NewMetrics("test")}
+	tenant := uuid.New()
+	route := &models.Route{ID: uuid.New()}
+	r := httptest.NewRequest(http.MethodGet, "/x", nil)
+
+	g.observe(tenant, route, r, http.StatusTooManyRequests, time.Millisecond)
+	g.observe(tenant, route, r, http.StatusTooManyRequests, time.Millisecond)
+
+	var m dto.Metric
+	if err := g.metrics.RequestsTotal.WithLabelValues(tenant.String(), route.ID.String(), "GET", "429").Write(&m); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.GetCounter().GetValue(); got != 2 {
+		t.Fatalf("requests_total{status=429} = %v, want 2", got)
+	}
+}
