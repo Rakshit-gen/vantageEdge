@@ -23,3 +23,7 @@ Request analytics drops on queue saturation or batch write failure. Inspect `van
 Each gateway keeps up to 4,096 positive API-key lookups and 4,096 positive user membership lookups. Entries expire five seconds from the start of the database read. A hit does not extend the deadline. An API key's own expiration is checked on every use, and JWT signature, claims and expiry validation still run on every JWT request.
 
 When gateways read from the PostgreSQL primary, newly authorized requests can continue to use a cached positive grant for up to five seconds after its revocation commits. After expiration the gateway rereads PostgreSQL and returns an authentication dependency error if the lookup fails. The window applies to credential lookups. Tenant configuration propagation and requests or streams already authorized have separate lifecycles. The control plane continues to use uncached credential validation.
+
+## Credential change audit
+
+Migration 000014 writes user and API-key lifecycle and authorization-policy mutations to `credential_audit_events` in the same PostgreSQL transaction. Events contain tenant and resource IDs, operation, timestamp and PostgreSQL session role. End-user attribution requires separate application-level auditing. The table retains records after tenant removal and across migration rollback. A schema rollback disables new capture and restores the legacy user/key delete relationship. Include audit rows in database backups and restrict read access to authorized operators. Retention and tamper-resistant export are outstanding.
