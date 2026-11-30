@@ -13,6 +13,7 @@
 package middleware
 
 import (
+	"container/list"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -42,15 +43,17 @@ type byteStore interface {
 // CachedResponse and delegates raw storage to a byteStore.
 type ResponseCache struct {
 	store byteStore
+	mu    sync.Mutex
+	fills map[string]chan struct{}
 }
 
 func NewResponseCache(store byteStore) *ResponseCache {
-	return &ResponseCache{store: store}
+	return &ResponseCache{store: store, fills: make(map[string]chan struct{})}
 }
 
 func (c *ResponseCache) Get(ctx context.Context, key string) (*CachedResponse, bool) {
 	raw, ok, err := c.store.Get(ctx, key)
-	if err != nil || !ok {
+	if err != nil || !ok || len(raw) > maxEncodedResponseBytes {
 		// A cache backend error must never fail the request — treat it as
 		// a miss and fall through to the origin.
 		return nil, false
@@ -64,7 +67,7 @@ func (c *ResponseCache) Get(ctx context.Context, key string) (*CachedResponse, b
 
 func (c *ResponseCache) Set(ctx context.Context, key string, resp *CachedResponse, ttl time.Duration) {
 	raw, err := json.Marshal(resp)
-	if err != nil {
+	if err != nil || len(raw) > maxEncodedResponseBytes || ttl <= 0 {
 		return
 	}
 	// Best-effort: a failed cache write must not fail the request that
@@ -72,59 +75,87 @@ func (c *ResponseCache) Set(ctx context.Context, key string, resp *CachedRespons
 	_ = c.store.Set(ctx, key, raw, ttl)
 }
 
-// --- In-memory backend (single-instance / no Redis configured) ---
+const maxEncodedResponseBytes = 3 << 20
+
+// BeginFill admits one leader per key, bounded across all pending fills.
+// Followers wait for the cache write and never receive a shared raw response.
+func (c *ResponseCache) BeginFill(key string) (finish func(), ready <-chan struct{}) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if pending := c.fills[key]; pending != nil {
+		return nil, pending
+	}
+	if len(c.fills) >= 1024 {
+		return nil, nil
+	}
+	done := make(chan struct{})
+	c.fills[key] = done
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		delete(c.fills, key)
+		close(done)
+	}, nil
+}
 
 type memoryEntry struct {
+	key       string
 	data      []byte
 	expiresAt time.Time
 }
 
-// MemoryStore is a process-local byteStore. It is NOT shared across gateway
-// replicas — each instance builds its own cache, so cache hit rates and
-// invalidation are per-instance only. Use RedisStore in any multi-replica
-// deployment.
+// MemoryStore is the bounded development-only cache. Eviction is LRU.
 type MemoryStore struct {
-	mu      sync.RWMutex
-	entries map[string]memoryEntry
+	mu                          sync.Mutex
+	entries                     map[string]*list.Element
+	lru                         list.List
+	bytes, maxBytes, maxEntries int
 }
 
 func NewMemoryStore() *MemoryStore {
-	s := &MemoryStore{entries: make(map[string]memoryEntry)}
-	go s.cleanup()
-	return s
+	return &MemoryStore{entries: make(map[string]*list.Element), maxBytes: 64 << 20, maxEntries: 4096}
+}
+
+func (s *MemoryStore) remove(element *list.Element) {
+	entry := element.Value.(memoryEntry)
+	s.bytes -= len(entry.key) + len(entry.data)
+	delete(s.entries, entry.key)
+	s.lru.Remove(element)
 }
 
 func (s *MemoryStore) Get(_ context.Context, key string) ([]byte, bool, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
-	entry, ok := s.entries[key]
-	if !ok || time.Now().After(entry.expiresAt) {
+	element := s.entries[key]
+	if element == nil {
 		return nil, false, nil
 	}
+	entry := element.Value.(memoryEntry)
+	if !time.Now().Before(entry.expiresAt) {
+		s.remove(element)
+		return nil, false, nil
+	}
+	s.lru.MoveToFront(element)
 	return entry.data, true, nil
 }
 
 func (s *MemoryStore) Set(_ context.Context, key string, data []byte, ttl time.Duration) error {
+	size := len(key) + len(data)
+	if size > s.maxBytes || ttl <= 0 {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.entries[key] = memoryEntry{data: data, expiresAt: time.Now().Add(ttl)}
-	return nil
-}
-
-func (s *MemoryStore) cleanup() {
-	ticker := time.NewTicker(1 * time.Minute)
-	defer ticker.Stop()
-	for range ticker.C {
-		s.mu.Lock()
-		now := time.Now()
-		for key, entry := range s.entries {
-			if now.After(entry.expiresAt) {
-				delete(s.entries, key)
-			}
-		}
-		s.mu.Unlock()
+	if existing := s.entries[key]; existing != nil {
+		s.remove(existing)
 	}
+	for len(s.entries) >= s.maxEntries || s.bytes+size > s.maxBytes {
+		s.remove(s.lru.Back())
+	}
+	s.entries[key] = s.lru.PushFront(memoryEntry{key: key, data: data, expiresAt: time.Now().Add(ttl)})
+	s.bytes += size
+	return nil
 }
 
 // --- Redis backend (production / multi-replica) ---

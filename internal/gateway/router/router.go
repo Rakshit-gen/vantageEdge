@@ -235,7 +235,24 @@ func (g *Gateway) handleRequest(w http.ResponseWriter, r *http.Request) {
 	if cacheable {
 		cacheKey = middleware.BuildCacheKey(tenantID.String(), route.ID.String(), fmt.Sprintf("%d:%s", route.ConfigRevision, r.Host),
 			"path+query", r.URL.EscapedPath(), r.URL.RawQuery)
-		if cached, ok := g.cache.Get(ctx, cacheKey); ok {
+		cached, hit := g.cache.Get(ctx, cacheKey)
+		if !hit {
+			finish, ready := g.cache.BeginFill(cacheKey)
+			if finish != nil {
+				defer finish()
+				// A preceding fill may have finished between lookup and admission.
+				cached, hit = g.cache.Get(ctx, cacheKey)
+			}
+			if ready != nil {
+				select {
+				case <-ready:
+					cached, hit = g.cache.Get(ctx, cacheKey)
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+		if hit {
 			g.writeCachedResponse(w, r.Method, cached)
 			g.metrics.CacheResults.WithLabelValues(tenantID.String(), route.ID.String(), "hit").Inc()
 			g.observe(tenantID, route, r, cached.StatusCode, time.Since(start))

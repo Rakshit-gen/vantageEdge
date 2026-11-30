@@ -79,3 +79,44 @@ func TestBuildCacheKey_DifferentTenantsIsolated(t *testing.T) {
 		t.Fatal("expected different tenants to never share a cache key")
 	}
 }
+
+func TestMemoryStoreEvictsBySizeAndUse(t *testing.T) {
+	s := NewMemoryStore()
+	s.maxBytes = 6
+	ctx := context.Background()
+	for _, key := range []string{"a", "b"} {
+		if err := s.Set(ctx, key, []byte("12"), time.Minute); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, _, _ = s.Get(ctx, "a")
+	if err := s.Set(ctx, "c", []byte("12"), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := s.Get(ctx, "b"); ok || s.bytes > s.maxBytes {
+		t.Fatalf("expected LRU eviction within bounds, bytes=%d", s.bytes)
+	}
+}
+
+func TestCacheFillLeaderAndFollower(t *testing.T) {
+	c := NewResponseCache(NewMemoryStore())
+	finish, ready := c.BeginFill("same")
+	if finish == nil || ready != nil {
+		t.Fatal("first caller must lead")
+	}
+	follower, ready := c.BeginFill("same")
+	if follower != nil || ready == nil {
+		t.Fatal("duplicate caller must wait")
+	}
+	select {
+	case <-ready:
+		t.Fatal("fill completed early")
+	default:
+	}
+	finish()
+	select {
+	case <-ready:
+	default:
+		t.Fatal("follower was not released")
+	}
+}
