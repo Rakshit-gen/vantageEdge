@@ -114,7 +114,17 @@ func New(cfg *config.Config, repos *repository.Repository, deps Deps, log *logge
 	})
 	mux.HandleFunc("/", g.handleRequest)
 
-	return recoverMiddleware(log)(mux)
+	var handler http.Handler = mux
+	if deps.Ingress != nil {
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !ingress.ValidatePath(r) {
+				http.Error(w, "Invalid request path", http.StatusBadRequest)
+				return
+			}
+			mux.ServeHTTP(w, r)
+		})
+	}
+	return recoverMiddleware(log)(handler)
 }
 
 // recoverMiddleware ensures a panic in any single request (nil pointer,
