@@ -13,6 +13,7 @@ import (
 	authjwt "github.com/vantageedge/backend/internal/auth/jwt"
 	redispkg "github.com/vantageedge/backend/internal/cache/redis"
 	"github.com/vantageedge/backend/internal/configtls"
+	"github.com/vantageedge/backend/internal/egress"
 	"github.com/vantageedge/backend/internal/gateway/configclient"
 	"github.com/vantageedge/backend/internal/gateway/middleware"
 	"github.com/vantageedge/backend/internal/gateway/proxy"
@@ -49,6 +50,14 @@ func main() {
 
 	if rpcCredentials != nil && cfg.Gateway.ControlPlaneGRPCAddr == "" {
 		log.Fatal().Msg("CONTROL_PLANE_GRPC_ADDR is required with configuration RPC TLS")
+	}
+
+	var upstreamPolicy *egress.Policy
+	if production {
+		upstreamPolicy, err = egress.New(os.Getenv("UPSTREAM_PRIVATE_CIDRS"), os.Getenv("UPSTREAM_EXTRA_PORTS"))
+		if err != nil {
+			log.Fatal().Err(err).Msg("Invalid upstream egress policy")
+		}
 	}
 
 	db, err := database.New(&cfg.Database, log)
@@ -100,9 +109,9 @@ func main() {
 		respCache = middleware.NewResponseCache(middleware.NewRedisStore(redisClient))
 	}
 
-	reverseProxy := proxy.NewReverseProxy(60 * time.Second)
+	reverseProxy := proxy.NewReverseProxyWithPolicy(60*time.Second, upstreamPolicy)
 	metrics := observability.NewMetrics("vantageedge_gateway")
-	healthChecker := loadbalancer.NewHealthChecker(log, cfg.LoadBalancer.HealthCheckInterval)
+	healthChecker := loadbalancer.NewHealthCheckerWithPolicy(log, cfg.LoadBalancer.HealthCheckInterval, upstreamPolicy)
 
 	// Tenant/route/origin config comes from the control plane's gRPC
 	// ConfigService when CONTROL_PLANE_GRPC_ADDR is set (with push

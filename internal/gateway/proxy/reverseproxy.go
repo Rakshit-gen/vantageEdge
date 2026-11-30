@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vantageedge/backend/internal/egress"
 	"github.com/vantageedge/backend/internal/models"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
@@ -23,6 +24,10 @@ type ReverseProxy struct {
 // absolute ceiling; per-request timeouts (from route/origin config) are
 // applied via context and can only be shorter, never longer.
 func NewReverseProxy(maxTimeout time.Duration) *ReverseProxy {
+	return NewReverseProxyWithPolicy(maxTimeout, nil)
+}
+
+func NewReverseProxyWithPolicy(maxTimeout time.Duration, policy *egress.Policy) *ReverseProxy {
 	if maxTimeout <= 0 {
 		maxTimeout = 60 * time.Second
 	}
@@ -44,10 +49,14 @@ func NewReverseProxy(maxTimeout time.Duration) *ReverseProxy {
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
 	}
+	var upstreamTransport http.RoundTripper = transport
+	if policy != nil {
+		upstreamTransport = policy.Transport(transport)
+	}
 	return &ReverseProxy{
 		client: &http.Client{
 			Timeout:   maxTimeout,
-			Transport: transport,
+			Transport: upstreamTransport,
 			// A gateway forwards the origin's 3xx to the caller verbatim;
 			// it must not chase Location itself (wrong body/status, and a
 			// redirect to an internal address would be an SSRF vector).

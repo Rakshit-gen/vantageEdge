@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/vantageedge/backend/internal/egress"
 	"github.com/vantageedge/backend/internal/models"
 	"github.com/vantageedge/backend/pkg/logger"
 )
@@ -27,6 +28,22 @@ type HealthChecker struct {
 }
 
 func NewHealthChecker(log *logger.Logger, interval time.Duration) *HealthChecker {
+	return NewHealthCheckerWithPolicy(log, interval, nil)
+}
+
+func NewHealthCheckerWithPolicy(log *logger.Logger, interval time.Duration, policy *egress.Policy) *HealthChecker {
+	client := &http.Client{Timeout: 5 * time.Second}
+	if policy != nil {
+		transport := &http.Transport{
+			ForceAttemptHTTP2: true, MaxIdleConns: 100, MaxIdleConnsPerHost: 2,
+			IdleConnTimeout: 90 * time.Second, TLSHandshakeTimeout: 5 * time.Second,
+		}
+		client.Transport = policy.Transport(transport)
+		client.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+	}
+
 	return &HealthChecker{
 		logger:         log,
 		checkInterval:  interval,
@@ -37,9 +54,7 @@ func NewHealthChecker(log *logger.Logger, interval time.Duration) *HealthChecker
 		lastSeen:       make(map[string]time.Time),
 		idleAfter:      30 * time.Minute,
 		stopChan:       make(chan struct{}),
-		client: &http.Client{
-			Timeout: 5 * time.Second,
-		},
+		client:         client,
 	}
 }
 
