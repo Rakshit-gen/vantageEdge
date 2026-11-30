@@ -72,6 +72,8 @@ message RouteConfig {
   // weighted (default) | round_robin | least_conn | ip_hash
   string load_balancing = 17;
   repeated string required_scopes = 18;
+  optional string path_rewrite_pattern = 19;
+  optional string path_rewrite_target = 20;
 }
 
 message OriginConfig {

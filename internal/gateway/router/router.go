@@ -330,6 +330,11 @@ func (g *Gateway) proxyToOrigin(w http.ResponseWriter, r *http.Request, route *m
 	ctx, cancelBudget := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancelBudget()
 
+	var rewrite *proxy.PathRewrite
+	if route.CompiledPathRewrite != nil {
+		rewrite = &proxy.PathRewrite{Pattern: route.CompiledPathRewrite, Target: *route.PathRewriteTarget}
+	}
+
 	var lastErr error
 	var lastOrigin *models.Origin
 	tried := make(map[uuid.UUID]bool, len(pool))
@@ -369,7 +374,7 @@ func (g *Gateway) proxyToOrigin(w http.ResponseWriter, r *http.Request, route *m
 		}
 
 		loadbalancer.AddConn(origin.ID)
-		resp, cancel, err := g.proxy.ProxyRequest(ctx, r, origin, nil, timeout)
+		resp, cancel, err := g.proxy.ProxyRequest(ctx, r, origin, rewrite, timeout)
 		if err != nil {
 			loadbalancer.DoneConn(origin.ID)
 			lastErr = err

@@ -2,10 +2,12 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -99,7 +101,13 @@ func (rp *ReverseProxy) ProxyRequest(
 	}
 	requestPath := req.URL.EscapedPath()
 	if pathRewrite != nil {
-		requestPath = pathRewrite.RewritePath(requestPath)
+		requestPath = pathRewrite.Pattern.ReplaceAllString(requestPath, pathRewrite.Target)
+		interpreted, err := url.PathUnescape(requestPath)
+		candidate := &http.Request{URL: &url.URL{Path: interpreted, RawPath: requestPath}}
+		if err != nil || candidate.URL.EscapedPath() != requestPath || !ingress.ValidatePath(candidate) {
+			cancel()
+			return nil, cancel, errors.New("path rewrite produced an invalid upstream path")
+		}
 	}
 	basePath := strings.TrimRight(parsedURL.EscapedPath(), "/")
 	escapedPath := basePath + "/" + strings.TrimPrefix(requestPath, "/")
@@ -233,18 +241,8 @@ func copyAndFlush(w http.ResponseWriter, src io.Reader) error {
 
 // PathRewrite handles path rewriting rules
 type PathRewrite struct {
-	Pattern string
+	Pattern *regexp.Regexp
 	Target  string
-}
-
-func (pr *PathRewrite) RewritePath(originalPath string) string {
-	if pr == nil || pr.Pattern == "" {
-		return originalPath
-	}
-
-	// Simple string replacement
-	// For complex patterns, consider using regex
-	return strings.ReplaceAll(originalPath, pr.Pattern, pr.Target)
 }
 
 // hopHeaders are connection-scoped (RFC 9110 section 7.6.1) and must not be

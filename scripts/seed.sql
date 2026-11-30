@@ -45,7 +45,7 @@ ON CONFLICT (id) DO NOTHING;
 INSERT INTO routes (
     id, tenant_id, origin_id, name, path_pattern, methods, priority, auth_mode,
     rate_limit_enabled, rate_limit_requests_per_second, rate_limit_burst,
-    cache_enabled, cache_ttl_seconds, cache_key_pattern
+    cache_enabled, cache_ttl_seconds, cache_key_pattern, path_rewrite_pattern, path_rewrite_target
 )
 VALUES 
     ('850e8400-e29b-41d4-a716-446655440001',
@@ -61,7 +61,7 @@ VALUES
      2000,
      true,
      300,
-     'path+query')
+     'path+query', '^/api/public/(posts.*)$', '/$1')
 ON CONFLICT (id) DO NOTHING;
 
 -- 2. JWT protected route with caching

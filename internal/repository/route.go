@@ -41,15 +41,15 @@ func (r *routeRepository) Create(ctx context.Context, route *models.Route) error
 	query := `INSERT INTO routes (tenant_id, origin_id, name, path_pattern, methods, priority, auth_mode,
 	          rate_limit_enabled, rate_limit_requests_per_second, rate_limit_burst, rate_limit_key_strategy,
 	          cache_enabled, cache_ttl_seconds, cache_key_pattern, cache_bypass_rules,
-	          request_headers, response_headers, timeout_seconds, retry_attempts, load_balancing, metadata, required_scopes, is_active)
-	          SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23
+	          request_headers, response_headers, timeout_seconds, retry_attempts, load_balancing, metadata, required_scopes, is_active, path_rewrite_pattern, path_rewrite_target)
+	          SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25
 	          FROM origins WHERE id = $2 AND tenant_id = $1
 	          RETURNING id, created_at, updated_at`
 	if err := tx.QueryRowxContext(ctx, query,
 		route.TenantID, route.OriginID, route.Name, route.PathPattern, route.Methods, route.Priority, route.AuthMode,
 		route.RateLimitEnabled, route.RateLimitRequestsPerSecond, route.RateLimitBurst, route.RateLimitKeyStrategy,
 		route.CacheEnabled, route.CacheTTLSeconds, route.CacheKeyPattern, route.CacheBypassRules,
-		route.RequestHeaders, route.ResponseHeaders, route.TimeoutSeconds, route.RetryAttempts, route.LoadBalancing, route.Metadata, route.RequiredScopes, route.IsActive).
+		route.RequestHeaders, route.ResponseHeaders, route.TimeoutSeconds, route.RetryAttempts, route.LoadBalancing, route.Metadata, route.RequiredScopes, route.IsActive, route.PathRewritePattern, route.PathRewriteTarget).
 		Scan(&route.ID, &route.CreatedAt, &route.UpdatedAt); err != nil {
 		return err
 	}
@@ -92,14 +92,14 @@ func (r *routeRepository) Update(ctx context.Context, route *models.Route) error
 	          auth_mode = $5, is_active = $6, rate_limit_enabled = $7,
 	          rate_limit_requests_per_second = $8, rate_limit_burst = $9, rate_limit_key_strategy = $10,
 	          cache_enabled = $11, cache_ttl_seconds = $12, cache_key_pattern = $13,
-	          timeout_seconds = $14, retry_attempts = $15, load_balancing = $16, required_scopes = $17
-	          WHERE id = $18`
+	          timeout_seconds = $14, retry_attempts = $15, load_balancing = $16, required_scopes = $17, path_rewrite_pattern = $18, path_rewrite_target = $19
+	          WHERE id = $20`
 	_, err := r.db.ExecContext(ctx, query,
 		route.Name, route.PathPattern, route.Methods, route.Priority,
 		route.AuthMode, route.IsActive, route.RateLimitEnabled,
 		route.RateLimitRequestsPerSecond, route.RateLimitBurst, route.RateLimitKeyStrategy,
 		route.CacheEnabled, route.CacheTTLSeconds, route.CacheKeyPattern,
-		route.TimeoutSeconds, route.RetryAttempts, route.LoadBalancing, route.RequiredScopes, route.ID)
+		route.TimeoutSeconds, route.RetryAttempts, route.LoadBalancing, route.RequiredScopes, route.PathRewritePattern, route.PathRewriteTarget, route.ID)
 	return err
 }
 

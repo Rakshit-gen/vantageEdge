@@ -240,10 +240,12 @@ type RouteConfig struct {
 	RetryAttempts              int32                  `protobuf:"varint,15,opt,name=retry_attempts,json=retryAttempts,proto3" json:"retry_attempts,omitempty"`
 	Origins                    []*OriginConfig        `protobuf:"bytes,16,rep,name=origins,proto3" json:"origins,omitempty"`
 	// weighted (default) | round_robin | least_conn | ip_hash
-	LoadBalancing  string   `protobuf:"bytes,17,opt,name=load_balancing,json=loadBalancing,proto3" json:"load_balancing,omitempty"`
-	RequiredScopes []string `protobuf:"bytes,18,rep,name=required_scopes,json=requiredScopes,proto3" json:"required_scopes,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	LoadBalancing      string   `protobuf:"bytes,17,opt,name=load_balancing,json=loadBalancing,proto3" json:"load_balancing,omitempty"`
+	RequiredScopes     []string `protobuf:"bytes,18,rep,name=required_scopes,json=requiredScopes,proto3" json:"required_scopes,omitempty"`
+	PathRewritePattern *string  `protobuf:"bytes,19,opt,name=path_rewrite_pattern,json=pathRewritePattern,proto3,oneof" json:"path_rewrite_pattern,omitempty"`
+	PathRewriteTarget  *string  `protobuf:"bytes,20,opt,name=path_rewrite_target,json=pathRewriteTarget,proto3,oneof" json:"path_rewrite_target,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *RouteConfig) Reset() {
@@ -402,6 +404,20 @@ func (x *RouteConfig) GetRequiredScopes() []string {
 	return nil
 }
 
+func (x *RouteConfig) GetPathRewritePattern() string {
+	if x != nil && x.PathRewritePattern != nil {
+		return *x.PathRewritePattern
+	}
+	return ""
+}
+
+func (x *RouteConfig) GetPathRewriteTarget() string {
+	if x != nil && x.PathRewriteTarget != nil {
+		return *x.PathRewriteTarget
+	}
+	return ""
+}
+
 type OriginConfig struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	Id              string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -502,7 +518,7 @@ const file_api_proto_config_proto_rawDesc = "" +
 	"\tsubdomain\x18\x02 \x01(\tR\tsubdomain\x12\x16\n" +
 	"\x06status\x18\x03 \x01(\tR\x06status\x12:\n" +
 	"\x06routes\x18\x04 \x03(\v2\".vantageedge.config.v1.RouteConfigR\x06routes\x12\x1a\n" +
-	"\brevision\x18\x05 \x01(\x03R\brevision\"\xd6\x05\n" +
+	"\brevision\x18\x05 \x01(\x03R\brevision\"\xf3\x06\n" +
 	"\vRouteConfig\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12!\n" +
@@ -522,7 +538,11 @@ const file_api_proto_config_proto_rawDesc = "" +
 	"\x0eretry_attempts\x18\x0f \x01(\x05R\rretryAttempts\x12=\n" +
 	"\aorigins\x18\x10 \x03(\v2#.vantageedge.config.v1.OriginConfigR\aorigins\x12%\n" +
 	"\x0eload_balancing\x18\x11 \x01(\tR\rloadBalancing\x12'\n" +
-	"\x0frequired_scopes\x18\x12 \x03(\tR\x0erequiredScopes\"\xe0\x01\n" +
+	"\x0frequired_scopes\x18\x12 \x03(\tR\x0erequiredScopes\x125\n" +
+	"\x14path_rewrite_pattern\x18\x13 \x01(\tH\x00R\x12pathRewritePattern\x88\x01\x01\x123\n" +
+	"\x13path_rewrite_target\x18\x14 \x01(\tH\x01R\x11pathRewriteTarget\x88\x01\x01B\x17\n" +
+	"\x15_path_rewrite_patternB\x16\n" +
+	"\x14_path_rewrite_target\"\xe0\x01\n" +
 	"\fOriginConfig\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x10\n" +
 	"\x03url\x18\x02 \x01(\tR\x03url\x12\x16\n" +
@@ -574,6 +594,7 @@ func file_api_proto_config_proto_init() {
 	if File_api_proto_config_proto != nil {
 		return
 	}
+	file_api_proto_config_proto_msgTypes[4].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

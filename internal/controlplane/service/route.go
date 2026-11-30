@@ -27,6 +27,8 @@ type RouteService interface {
 }
 
 type CreateRouteRequest struct {
+	PathRewritePattern         *string   `json:"path_rewrite_pattern"`
+	PathRewriteTarget          *string   `json:"path_rewrite_target"`
 	TenantID                   uuid.UUID `json:"tenant_id"`
 	OriginID                   uuid.UUID `json:"origin_id"`
 	Name                       string    `json:"name"`
@@ -64,6 +66,8 @@ func validLoadBalancing(s string) error {
 // UpdateRouteRequest fields are pointers so PUT/PATCH only overwrites
 // fields the caller actually sent (see UpdateOriginRequest for why).
 type UpdateRouteRequest struct {
+	PathRewritePattern         *string  `json:"path_rewrite_pattern"`
+	PathRewriteTarget          *string  `json:"path_rewrite_target"`
 	Name                       *string  `json:"name"`
 	PathPattern                *string  `json:"path_pattern"`
 	Methods                    []string `json:"methods"`
@@ -124,6 +128,8 @@ func (s *routeService) CreateRoute(ctx context.Context, req *CreateRouteRequest)
 		Priority:                   req.Priority,
 		AuthMode:                   req.AuthMode,
 		RequiredScopes:             models.StringArray(req.RequiredScopes),
+		PathRewritePattern:         req.PathRewritePattern,
+		PathRewriteTarget:          req.PathRewriteTarget,
 		IsActive:                   req.IsActive == nil || *req.IsActive,
 		RateLimitEnabled:           req.RateLimitEnabled,
 		RateLimitRequestsPerSecond: req.RateLimitRequestsPerSecond,
@@ -138,6 +144,9 @@ func (s *routeService) CreateRoute(ctx context.Context, req *CreateRouteRequest)
 		Metadata:                   models.JSONB{},
 	}
 
+	if err := route.CompilePathRewrite(); err != nil {
+		return nil, err
+	}
 	if err := validateRouteScopes(route); err != nil {
 		return nil, err
 	}
@@ -216,6 +225,16 @@ func (s *routeService) UpdateRoute(ctx context.Context, id uuid.UUID, req *Updat
 			return nil, err
 		}
 		route.LoadBalancing = *req.LoadBalancing
+	}
+
+	if req.PathRewritePattern != nil {
+		route.PathRewritePattern = req.PathRewritePattern
+	}
+	if req.PathRewriteTarget != nil {
+		route.PathRewriteTarget = req.PathRewriteTarget
+	}
+	if err := route.CompilePathRewrite(); err != nil {
+		return nil, err
 	}
 
 	if req.RequiredScopes != nil {

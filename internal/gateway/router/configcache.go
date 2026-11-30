@@ -265,7 +265,7 @@ func toTenantConfig(pb *configpb.TenantConfig) (*tenantConfig, error) {
 			return nil, errors.New("control plane returned a duplicate route")
 		}
 
-		cfg.routes = append(cfg.routes, &models.Route{
+		route := &models.Route{
 			ID:                         routeID,
 			TenantID:                   tenantID,
 			ConfigRevision:             pb.Revision,
@@ -275,6 +275,8 @@ func toTenantConfig(pb *configpb.TenantConfig) (*tenantConfig, error) {
 			Priority:                   int(r.Priority),
 			AuthMode:                   r.AuthMode,
 			RequiredScopes:             models.StringArray(r.RequiredScopes),
+			PathRewritePattern:         r.PathRewritePattern,
+			PathRewriteTarget:          r.PathRewriteTarget,
 			IsActive:                   true, // the control plane only ever includes active routes
 			RateLimitEnabled:           r.RateLimitEnabled,
 			RateLimitRequestsPerSecond: int(r.RateLimitRequestsPerSecond),
@@ -286,7 +288,11 @@ func toTenantConfig(pb *configpb.TenantConfig) (*tenantConfig, error) {
 			TimeoutSeconds:             int(r.TimeoutSeconds),
 			RetryAttempts:              int(r.RetryAttempts),
 			LoadBalancing:              r.LoadBalancing,
-		})
+		}
+		if err := route.CompilePathRewrite(); err != nil {
+			return nil, err
+		}
+		cfg.routes = append(cfg.routes, route)
 
 		origins := make([]*models.Origin, 0, len(r.Origins))
 		for _, o := range r.Origins {

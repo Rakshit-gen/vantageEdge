@@ -43,6 +43,9 @@ func (s *dbConfigSource) Fetch(ctx context.Context, subdomain string) (*tenantCo
 	cfg.revision = snapshot.Revision
 	for _, route := range cfg.routes {
 		route.ConfigRevision = snapshot.Revision
+		if err := route.CompilePathRewrite(); err != nil {
+			return nil, err
+		}
 	}
 	return cfg, nil
 }

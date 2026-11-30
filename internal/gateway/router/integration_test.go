@@ -388,3 +388,25 @@ func TestIntegration_DistributedFeedConvergesThreeGatewayCaches(t *testing.T) {
 		}
 	}
 }
+
+func TestIntegration_StoredRewritePreservesEscapingAndQuery(t *testing.T) {
+	h := newTestHarness(t)
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(r.RequestURI))
+	}))
+	defer origin.Close()
+	pattern, replacement := "^/api/public/(posts.*)$", "/$1"
+	route := &models.Route{
+		Name: "rewrite", PathPattern: "/api/public/posts*", AuthMode: "public",
+		PathRewritePattern: &pattern, PathRewriteTarget: &replacement,
+	}
+	subdomain := h.seedTenantWithRoute(t, route, origin.URL)
+	request := doRequest(t, h.gateway, subdomain, "/api/public/posts/%E2%98%83?q=a%2Fb")
+	if request.Code != http.StatusOK || request.Body.String() != "/posts/%E2%98%83?q=a%2Fb" {
+		t.Fatalf("rewrite: HTTP %d %q", request.Code, request.Body.String())
+	}
+	direct := doRequest(t, h.gateway, subdomain, "/posts/%E2%98%83")
+	if direct.Code != http.StatusNotFound {
+		t.Fatalf("rewritten target unexpectedly routes directly: HTTP %d", direct.Code)
+	}
+}

@@ -4,6 +4,8 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -83,10 +85,11 @@ type Route struct {
 	CacheBypassRules JSONB  `json:"cache_bypass_rules" db:"cache_bypass_rules"`
 
 	// Transformation
-	RequestHeaders     JSONB   `json:"request_headers" db:"request_headers"`
-	ResponseHeaders    JSONB   `json:"response_headers" db:"response_headers"`
-	PathRewritePattern *string `json:"path_rewrite_pattern,omitempty" db:"path_rewrite_pattern"`
-	PathRewriteTarget  *string `json:"path_rewrite_target,omitempty" db:"path_rewrite_target"`
+	RequestHeaders      JSONB          `json:"request_headers" db:"request_headers"`
+	ResponseHeaders     JSONB          `json:"response_headers" db:"response_headers"`
+	PathRewritePattern  *string        `json:"path_rewrite_pattern,omitempty" db:"path_rewrite_pattern"`
+	PathRewriteTarget   *string        `json:"path_rewrite_target,omitempty" db:"path_rewrite_target"`
+	CompiledPathRewrite *regexp.Regexp `json:"-" db:"-"`
 
 	// Load balancing across the route's origin pool: "weighted" (default,
 	// random biased by each origin's Weight), "round_robin", "least_conn"
@@ -103,6 +106,31 @@ type Route struct {
 	Metadata  JSONB     `json:"metadata" db:"metadata"`
 	CreatedAt time.Time `json:"created_at" db:"created_at"`
 	UpdatedAt time.Time `json:"updated_at" db:"updated_at"`
+}
+
+// CompilePathRewrite validates the stored policy and prepares it for serving.
+func (r *Route) CompilePathRewrite() error {
+	r.CompiledPathRewrite = nil
+	pattern, target := "", ""
+	if r.PathRewritePattern != nil {
+		pattern = *r.PathRewritePattern
+	}
+	if r.PathRewriteTarget != nil {
+		target = *r.PathRewriteTarget
+	}
+	if pattern == "" && target == "" {
+		return nil
+	}
+	if pattern == "" || !strings.HasPrefix(target, "/") || len(pattern) > 500 || len(target) > 500 ||
+		strings.ContainsAny(target, "?#\\") {
+		return fmt.Errorf("path rewrite requires a pattern and an absolute path target")
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return fmt.Errorf("invalid path rewrite pattern: %w", err)
+	}
+	r.CompiledPathRewrite = re
+	return nil
 }
 
 // APIKey represents an API key for authentication
