@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
+	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -31,6 +33,33 @@ func NewClient(redisURL string) (*Client, error) {
 // does not retry a command whose outcome may be ambiguous.
 func NewBoundedClient(redisURL string) (*Client, error) {
 	return openClient(redisURL, true)
+}
+
+// NewIsolatedCacheClient rejects response caches sharing the quota Redis
+// endpoint. Operators must provision distinct instances behind these names.
+func NewIsolatedCacheClient(quotaURL, cacheURL string) (*Client, error) {
+	quota, err := redis.ParseURL(quotaURL)
+	if err != nil {
+		return nil, fmt.Errorf("invalid quota Redis URL")
+	}
+	cache, err := redis.ParseURL(cacheURL)
+	if err != nil || cacheURL == "" {
+		return nil, fmt.Errorf("CACHE_REDIS_URL must specify a dedicated Redis instance")
+	}
+	normalize := func(address string) string {
+		host, port, err := net.SplitHostPort(address)
+		if err != nil {
+			return address
+		}
+		if ip := net.ParseIP(host); ip != nil {
+			host = ip.String()
+		}
+		return net.JoinHostPort(strings.ToLower(strings.TrimSuffix(host, ".")), port)
+	}
+	if quota.Network == cache.Network && normalize(quota.Addr) == normalize(cache.Addr) {
+		return nil, fmt.Errorf("response cache and quota Redis endpoints must differ")
+	}
+	return NewBoundedClient(cacheURL)
 }
 
 func openClient(redisURL string, bounded bool) (*Client, error) {

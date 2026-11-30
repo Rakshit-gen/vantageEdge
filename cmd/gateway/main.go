@@ -118,11 +118,24 @@ func main() {
 		}
 		log.Warn().Err(err).Msg("Redis unavailable; using development memory stores")
 		limiter = ratelimit.NewMemoryLimiter()
-		respCache = middleware.NewResponseCache(middleware.NewMemoryStore())
+		if cfg.Cache.Enabled {
+			respCache = middleware.NewResponseCache(middleware.NewMemoryStore())
+		}
 	} else {
 		defer redisClient.Close()
 		limiter = ratelimit.NewRedisLimiter(redisClient)
-		respCache = middleware.NewResponseCache(middleware.NewRedisStore(redisClient))
+		if cfg.Cache.Enabled && !production {
+			respCache = middleware.NewResponseCache(middleware.NewRedisStore(redisClient))
+		}
+	}
+
+	if production && cfg.Cache.Enabled {
+		cacheClient, err := redispkg.NewIsolatedCacheClient(redisURL, cfg.Cache.RedisURL)
+		if err != nil {
+			log.Fatal().Err(err).Msg("Invalid production response cache configuration")
+		}
+		defer cacheClient.Close()
+		respCache = middleware.NewResponseCache(middleware.NewRedisStore(cacheClient))
 	}
 
 	reverseProxy := proxy.NewReverseProxyWithPolicy(60*time.Second, upstreamPolicy)

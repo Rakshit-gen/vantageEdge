@@ -87,6 +87,7 @@ type RateLimitConfig struct {
 }
 
 type CacheConfig struct {
+	RedisURL   string
 	Enabled    bool
 	DefaultTTL time.Duration
 	MaxSizeMB  int
@@ -172,7 +173,8 @@ func Load() (*Config, error) {
 			FallbackBurst: getEnvAsInt("RATE_LIMIT_FALLBACK_BURST", 10),
 		},
 		Cache: CacheConfig{
-			Enabled:    getEnvAsBool("CACHE_ENABLED", true),
+			Enabled:    getEnvAsBool("CACHE_ENABLED", getEnv("APP_ENV", "development") != "production"),
+			RedisURL:   getEnv("CACHE_REDIS_URL", ""),
 			DefaultTTL: getEnvAsDuration("CACHE_DEFAULT_TTL", 5*time.Minute),
 			MaxSizeMB:  getEnvAsInt("CACHE_MAX_SIZE_MB", 512),
 		},
