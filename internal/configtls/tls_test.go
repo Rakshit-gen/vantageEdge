@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"io"
 	"math/big"
 	"net"
 	"net/url"
@@ -14,10 +16,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vantageedge/backend/api/proto/configpb"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/health"
-	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 )
 
 func TestConfigRPCWorkloadIdentity(t *testing.T) {
@@ -43,7 +45,8 @@ func TestConfigRPCWorkloadIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("CONFIG_RPC_CA_FILE", write("ca.pem", "CERTIFICATE", caDER))
+	caPath := write("ca.pem", "CERTIFICATE", caDER)
+	t.Setenv("CONFIG_RPC_CA_FILE", caPath)
 	t.Setenv("CONFIG_RPC_GATEWAY_IDENTITIES", "spiffe://test/gateway")
 	t.Setenv("CONFIG_RPC_SERVER_NAME", "config.test")
 
@@ -85,10 +88,11 @@ func TestConfigRPCWorkloadIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	server := grpc.NewServer(grpc.Creds(serverCreds))
-	healthpb.RegisterHealthServer(server, health.NewServer())
+	configpb.RegisterConfigServiceServer(server, testConfigService{})
 	go server.Serve(listener)
 	defer server.Stop()
 
+	var authorized credentials.TransportCredentials
 	for _, tc := range []struct {
 		name, identity string
 		serial         int64
@@ -108,6 +112,9 @@ func TestConfigRPCWorkloadIdentity(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if tc.allowed {
+				authorized = creds
+			}
 			conn, err := grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(creds))
 			if err != nil {
 				t.Fatal(err)
@@ -115,10 +122,81 @@ func TestConfigRPCWorkloadIdentity(t *testing.T) {
 			defer conn.Close()
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			_, err = healthpb.NewHealthClient(conn).Check(ctx, &healthpb.HealthCheckRequest{})
+			api := configpb.NewConfigServiceClient(conn)
+			cfg, err := api.GetTenantConfig(ctx, &configpb.GetTenantConfigRequest{Subdomain: "acme"})
+			if (err == nil) != tc.allowed || (err == nil && cfg.Subdomain != "acme") {
+				t.Fatalf("config = %v, err = %v, allowed = %v", cfg, err, tc.allowed)
+			}
+			watch, err := api.StreamConfigUpdates(ctx, &configpb.StreamConfigUpdatesRequest{})
+			if err == nil {
+				_, err = watch.Recv()
+			}
 			if (err == nil) != tc.allowed {
-				t.Fatalf("RPC error = %v, allowed = %v", err, tc.allowed)
+				t.Fatalf("stream error = %v, allowed = %v", err, tc.allowed)
 			}
 		})
+	}
+	otherPub, otherKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherDER, err := x509.CreateCertificate(rand.Reader, ca, ca, otherPub, otherKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		der   []byte
+		allow bool
+	}{
+		{"removed-old-ca", otherDER, false},
+		{"restored-old-ca", caDER, true},
+	} {
+		if err := os.Rename(write(tc.name+".pem", "CERTIFICATE", tc.der), caPath); err != nil {
+			t.Fatal(err)
+		}
+		conn, err := grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(authorized))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_, err = configpb.NewConfigServiceClient(conn).GetTenantConfig(ctx, &configpb.GetTenantConfigRequest{})
+		cancel()
+		conn.Close()
+		if (err == nil) != tc.allow {
+			t.Fatalf("after trust update %q: got %v; allow=%v", tc.name, err, tc.allow)
+		}
+	}
+}
+
+type testConfigService struct {
+	configpb.UnimplementedConfigServiceServer
+}
+
+func (testConfigService) GetTenantConfig(_ context.Context, req *configpb.GetTenantConfigRequest) (*configpb.TenantConfig, error) {
+	return &configpb.TenantConfig{Subdomain: req.Subdomain}, nil
+}
+
+func (testConfigService) StreamConfigUpdates(_ *configpb.StreamConfigUpdatesRequest, stream configpb.ConfigService_StreamConfigUpdatesServer) error {
+	return stream.Send(&configpb.ConfigUpdateEvent{TenantId: "test-tenant"})
+}
+
+func TestPeerExpiryClosesEstablishedConnection(t *testing.T) {
+	left, right := net.Pipe()
+	defer right.Close()
+	auth := credentials.TLSInfo{State: tls.ConnectionState{PeerCertificates: []*x509.Certificate{{
+		NotAfter: time.Now().Add(50 * time.Millisecond),
+	}}}}
+	connection, _, err := bindPeerExpiry(left, auth, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	if err := right.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var buf [1]byte
+	if _, err := right.Read(buf[:]); err != io.EOF {
+		t.Fatalf("connection not closed at peer expiry: %v", err)
 	}
 }

@@ -2,7 +2,7 @@
 
 Report suspected vulnerabilities privately to the repository maintainers, using GitHub private vulnerability reporting where enabled. Include the affected commit, impact, and the smallest useful description. Share credential material and customer data only through a mutually agreed secure channel.
 
-Production configuration RPC requires TLS 1.3, a server certificate matching the configured DNS name, and a CA-verified client certificate with an exact allowlisted URI SAN. Every allowed gateway identity can retrieve configuration for any tenant. Use dedicated workload trust roots. Leaf files are reloaded at each handshake and must be within their validity period. Existing connections can outlive leaf expiry until drained. CA and allowlist changes take effect after process restart.
+Production configuration RPC requires TLS 1.3, a server certificate matching the configured DNS name, and a CA-verified client certificate with an exact allowlisted URI SAN. Every allowed gateway identity can retrieve configuration for any tenant. Use dedicated workload trust roots. Leaf and CA files reload at each handshake. Connections close when the authenticated peer certificate expires. Removing a CA takes effect for new handshakes, and existing connections follow the connection-age and expiry limits. Restart to change the URI allowlist.
 
 Production proxy and health transports admit HTTP and HTTPS, check destination ports and resolved addresses, and connect using the validated IP while retaining TLS server-name verification. Private address ranges require explicit operator permission. The production health checker does not follow redirects. Network-level egress restrictions remain a deployment requirement.
 

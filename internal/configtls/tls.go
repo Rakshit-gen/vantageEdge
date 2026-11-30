@@ -2,10 +2,12 @@
 package configtls
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 	"time"
@@ -14,8 +16,8 @@ import (
 )
 
 // Load returns transport credentials for the selected side. Leaf certificate
-// files are reloaded at each handshake. Trust and identity changes require a
-// process restart.
+// and trust files are reloaded at each handshake. Changing the gateway URI
+// allowlist or server DNS name requires a restart.
 func Load(production, server bool) (credentials.TransportCredentials, error) {
 	certFile := os.Getenv("CONFIG_RPC_CERT_FILE")
 	keyFile := os.Getenv("CONFIG_RPC_KEY_FILE")
@@ -40,13 +42,19 @@ func Load(production, server bool) (credentials.TransportCredentials, error) {
 	if _, err := loadLeaf(); err != nil {
 		return nil, fmt.Errorf("load configuration RPC leaf: %w", err)
 	}
-	pem, err := os.ReadFile(caFile)
-	if err != nil {
-		return nil, err
+	loadRoots := func() (*x509.CertPool, error) {
+		pem, err := os.ReadFile(caFile)
+		if err != nil {
+			return nil, err
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, errors.New("CONFIG_RPC_CA_FILE contains no CA certificates")
+		}
+		return pool, nil
 	}
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(pem) {
-		return nil, errors.New("CONFIG_RPC_CA_FILE contains no CA certificates")
+	if _, err := loadRoots(); err != nil {
+		return nil, err
 	}
 	config := &tls.Config{MinVersion: tls.VersionTLS13}
 	if server {
@@ -54,7 +62,6 @@ func Load(production, server bool) (credentials.TransportCredentials, error) {
 		if len(identities) == 0 {
 			return nil, errors.New("CONFIG_RPC_GATEWAY_IDENTITIES must list allowed gateway URI SANs")
 		}
-		config.ClientCAs = pool
 		config.ClientAuth = tls.RequireAndVerifyClientCert
 		config.GetCertificate = func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return loadLeaf() }
 		config.VerifyConnection = func(state tls.ConnectionState) error {
@@ -71,12 +78,78 @@ func Load(production, server bool) (credentials.TransportCredentials, error) {
 			return errors.New("gateway workload identity is not authorized")
 		}
 	} else {
-		config.RootCAs = pool
 		config.ServerName = os.Getenv("CONFIG_RPC_SERVER_NAME")
 		if config.ServerName == "" {
 			return nil, errors.New("CONFIG_RPC_SERVER_NAME is required")
 		}
 		config.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return loadLeaf() }
 	}
-	return credentials.NewTLS(config), nil
+	return &rotatingCredentials{base: config, roots: loadRoots}, nil
+}
+
+type rotatingCredentials struct {
+	base  *tls.Config
+	roots func() (*x509.CertPool, error)
+}
+
+func (c *rotatingCredentials) Info() credentials.ProtocolInfo {
+	return credentials.NewTLS(c.base).Info()
+}
+
+func (c *rotatingCredentials) Clone() credentials.TransportCredentials {
+	return &rotatingCredentials{base: c.base.Clone(), roots: c.roots}
+}
+
+func (c *rotatingCredentials) OverrideServerName(name string) error {
+	c.base.ServerName = name
+	return nil
+}
+
+func (c *rotatingCredentials) ClientHandshake(ctx context.Context, authority string, raw net.Conn) (net.Conn, credentials.AuthInfo, error) {
+	roots, err := c.roots()
+	if err != nil {
+		return nil, nil, err
+	}
+	config := c.base.Clone()
+	config.RootCAs = roots
+	return bindPeerExpiry(credentials.NewTLS(config).ClientHandshake(ctx, authority, raw))
+}
+
+func (c *rotatingCredentials) ServerHandshake(raw net.Conn) (net.Conn, credentials.AuthInfo, error) {
+	roots, err := c.roots()
+	if err != nil {
+		return nil, nil, err
+	}
+	config := c.base.Clone()
+	config.ClientCAs = roots
+	return bindPeerExpiry(credentials.NewTLS(config).ServerHandshake(raw))
+}
+
+func bindPeerExpiry(conn net.Conn, auth credentials.AuthInfo, err error) (net.Conn, credentials.AuthInfo, error) {
+	if err != nil {
+		return conn, auth, err
+	}
+	tlsInfo, ok := auth.(credentials.TLSInfo)
+	if !ok || len(tlsInfo.State.PeerCertificates) == 0 {
+		_ = conn.Close()
+		return nil, nil, errors.New("configuration RPC peer certificate is missing")
+	}
+	expires := tlsInfo.State.PeerCertificates[0].NotAfter
+	for _, cert := range tlsInfo.State.PeerCertificates[1:] {
+		if cert.NotAfter.Before(expires) {
+			expires = cert.NotAfter
+		}
+	}
+	timer := time.AfterFunc(time.Until(expires), func() { _ = conn.Close() })
+	return &expiringConn{Conn: conn, timer: timer}, auth, nil
+}
+
+type expiringConn struct {
+	net.Conn
+	timer *time.Timer
+}
+
+func (c *expiringConn) Close() error {
+	c.timer.Stop()
+	return c.Conn.Close()
 }

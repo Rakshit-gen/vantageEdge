@@ -19,7 +19,7 @@ Both services need `CONFIG_RPC_CA_FILE`, `CONFIG_RPC_CERT_FILE`, and `CONFIG_RPC
 - Gateway requires `CONTROL_PLANE_GRPC_ADDR` and `CONFIG_RPC_SERVER_NAME`.
 - Control plane requires space-separated URI SANs in `CONFIG_RPC_GATEWAY_IDENTITIES`.
 - Control plane production bind defaults to loopback. Set `CONFIG_RPC_BIND_HOST` to an intended private interface for remote gateways and enforce the boundary on the network.
-- Keep certificate mounts read-only and provision replacements before expiration. Restart to apply changes to trust roots and allowed identities.
+- Keep certificate mounts read-only and provision replacements before expiration. Use overlapping CA roots during rollover. Leaf and root files apply to new handshakes. Restart to apply changes to allowed identities.
 
 ## Gateway policy settings
 
