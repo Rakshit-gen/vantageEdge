@@ -91,7 +91,7 @@ func TestAuthenticateJWT_RejectsTokenForDifferentTenant(t *testing.T) {
 	ownTenant := uuid.New()
 	otherTenant := uuid.New()
 	users := &fakeUsers{byClerkID: map[string]*models.User{
-		"user_123": {ClerkUserID: "user_123", TenantID: ownTenant},
+		"user_123": {ClerkUserID: "user_123", TenantID: ownTenant, Status: "active"},
 	}}
 	a := NewAuthenticator(validator, apikey.NewValidator(nil), users)
 
@@ -114,4 +114,9 @@ func TestAuthenticateJWT_RejectsTokenForDifferentTenant(t *testing.T) {
 	if _, err := a.Authenticate(context.Background(), req, route, otherTenant); err == nil {
 		t.Fatal("expected a token to be rejected against a different tenant, but it authenticated")
 	}
+	users.byClerkID["user_123"].Status = "suspended"
+	if _, err := a.Authenticate(context.Background(), req, route, ownTenant); err == nil {
+		t.Fatal("suspended user authenticated")
+	}
+
 }

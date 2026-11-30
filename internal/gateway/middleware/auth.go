@@ -104,6 +104,9 @@ func (a *Authenticator) authenticateJWT(ctx context.Context, r *http.Request, te
 	if err != nil {
 		return nil, fmt.Errorf("unknown clerk user")
 	}
+	if user.Status != "active" {
+		return nil, fmt.Errorf("user is inactive")
+	}
 	if user.TenantID != tenantID {
 		return nil, fmt.Errorf("token does not belong to this tenant")
 	}

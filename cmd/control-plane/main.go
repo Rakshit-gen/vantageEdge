@@ -80,7 +80,11 @@ func main() {
 		}
 	}()
 
-	jwtValidator, err := authjwt.NewJWTValidator(rootCtx, cfg.Clerk.JWKSURL, cfg.Clerk.Issuer, cfg.Clerk.Audience)
+	newJWTValidator := authjwt.NewJWTValidator
+	if production {
+		newJWTValidator = authjwt.NewProductionValidator
+	}
+	jwtValidator, err := newJWTValidator(rootCtx, cfg.Clerk.JWKSURL, cfg.Clerk.Issuer, cfg.Clerk.Audience)
 	if err != nil {
 		log.Fatal().Err(err).Msg("Failed to initialize JWT validator from Clerk JWKS")
 	}

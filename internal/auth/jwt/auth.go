@@ -26,15 +26,28 @@ type Claims struct {
 // in-memory key cache, so recreating it per-request would hammer the JWKS
 // endpoint and defeat caching.
 type JWTValidator struct {
-	keyfunc  keyfunc.Keyfunc
-	issuer   string
-	audience string
+	keyfunc       keyfunc.Keyfunc
+	issuer        string
+	audience      string
+	requireExpiry bool
 }
 
 // NewJWTValidator builds a validator that fetches and caches Clerk's JWKS
 // from jwksURL. issuer/audience are optional; when non-empty they are
 // enforced against the token's "iss"/"aud" claims.
 func NewJWTValidator(ctx context.Context, jwksURL, issuer, audience string) (*JWTValidator, error) {
+	return newJWTValidator(ctx, jwksURL, issuer, audience, false)
+}
+
+// NewProductionValidator requires issuer, audience, and token expiration.
+func NewProductionValidator(ctx context.Context, jwksURL, issuer, audience string) (*JWTValidator, error) {
+	if strings.TrimSpace(issuer) == "" || strings.TrimSpace(audience) == "" {
+		return nil, fmt.Errorf("JWT_ISSUER and JWT_AUDIENCE are required in production")
+	}
+	return newJWTValidator(ctx, jwksURL, issuer, audience, true)
+}
+
+func newJWTValidator(ctx context.Context, jwksURL, issuer, audience string, requireExpiry bool) (*JWTValidator, error) {
 	if jwksURL == "" {
 		return nil, fmt.Errorf("jwks URL is empty")
 	}
@@ -45,9 +58,10 @@ func NewJWTValidator(ctx context.Context, jwksURL, issuer, audience string) (*JW
 	}
 
 	return &JWTValidator{
-		keyfunc:  kf,
-		issuer:   issuer,
-		audience: audience,
+		keyfunc:       kf,
+		issuer:        issuer,
+		audience:      audience,
+		requireExpiry: requireExpiry,
 	}, nil
 }
 
@@ -69,6 +83,9 @@ func (v *JWTValidator) ValidateToken(tokenString string) (*Claims, error) {
 	parserOpts := []jwt.ParserOption{
 		jwt.WithValidMethods([]string{"RS256"}),
 		jwt.WithLeeway(30 * time.Second),
+	}
+	if v.requireExpiry {
+		parserOpts = append(parserOpts, jwt.WithExpirationRequired())
 	}
 	if v.issuer != "" {
 		parserOpts = append(parserOpts, jwt.WithIssuer(v.issuer))

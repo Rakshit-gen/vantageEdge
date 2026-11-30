@@ -211,3 +211,26 @@ func TestValidateToken_RejectsUnsignedAlgNone(t *testing.T) {
 		t.Fatal("expected alg=none token to be rejected")
 	}
 }
+
+func TestProductionValidatorRequiresExpiry(t *testing.T) {
+	key, url := testJWKS(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, err := NewProductionValidator(ctx, url, "issuer", ""); err == nil {
+		t.Fatal("missing audience accepted")
+	}
+	validator, err := NewProductionValidator(ctx, url, "issuer", "audience")
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims := Claims{ClerkUserID: "user", RegisteredClaims: jwt.RegisteredClaims{
+		Issuer: "issuer", Audience: jwt.ClaimStrings{"audience"},
+	}}
+	if _, err := validator.ValidateToken(signToken(t, key, claims)); err == nil {
+		t.Fatal("token without expiration accepted")
+	}
+	claims.ExpiresAt = jwt.NewNumericDate(time.Now().Add(time.Hour))
+	if _, err := validator.ValidateToken(signToken(t, key, claims)); err != nil {
+		t.Fatalf("valid production token rejected: %v", err)
+	}
+}
