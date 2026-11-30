@@ -242,5 +242,11 @@ func main() {
 		log.Error().Err(err).Msg("Gateway shutdown error")
 	}
 
+	flushCtx, cancelFlush := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancelFlush()
+	if err := handler.DrainRequestLogs(flushCtx); err != nil {
+		log.Warn().Err(err).Msg("Request analytics drain timed out")
+	}
+
 	log.Info().Msg("Gateway shutdown complete")
 }

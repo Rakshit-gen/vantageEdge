@@ -65,10 +65,13 @@ type Gateway struct {
 	metrics         *observability.Metrics
 	healthChecker   *loadbalancer.HealthChecker
 
-	logMu        sync.Mutex
-	logQueue     []models.RequestLog
-	logScheduled bool
-	logsDropped  atomic.Int64
+	logMu           sync.Mutex
+	logQueue        []models.RequestLog
+	logScheduled    bool
+	logDrainContext context.Context
+	logDrained      chan struct{}
+	handler         http.Handler
+	logsDropped     atomic.Int64
 }
 
 // Deps bundles everything the gateway needs beyond config/repos/logger, so
@@ -85,7 +88,7 @@ type Deps struct {
 	HealthChecker   *loadbalancer.HealthChecker
 }
 
-func New(cfg *config.Config, repos *repository.Repository, deps Deps, log *logger.Logger) http.Handler {
+func New(cfg *config.Config, repos *repository.Repository, deps Deps, log *logger.Logger) *Gateway {
 	g := &Gateway{
 		config:          cfg,
 		repos:           repos,
@@ -126,7 +129,33 @@ func New(cfg *config.Config, repos *repository.Repository, deps Deps, log *logge
 			mux.ServeHTTP(w, r)
 		})
 	}
-	return recoverMiddleware(log)(handler)
+	g.handler = recoverMiddleware(log)(handler)
+	return g
+}
+
+func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	g.handler.ServeHTTP(w, r)
+}
+
+// DrainRequestLogs stops accepting telemetry and waits for the current writer.
+func (g *Gateway) DrainRequestLogs(ctx context.Context) error {
+	g.logMu.Lock()
+	if g.logDrained == nil {
+		g.logDrainContext = ctx
+		g.logDrained = make(chan struct{})
+		if !g.logScheduled {
+			close(g.logDrained)
+		}
+	}
+	done := g.logDrained
+	g.logMu.Unlock()
+
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // recoverMiddleware ensures a panic in any single request (nil pointer,
@@ -640,7 +669,7 @@ func (g *Gateway) logRequest(tenantID uuid.UUID, routeID *uuid.UUID, r *http.Req
 	}
 	g.logMu.Lock()
 	defer g.logMu.Unlock()
-	if len(g.logQueue) >= maxPendingRequestLogs {
+	if g.logDrained != nil || len(g.logQueue) >= maxPendingRequestLogs {
 		g.logsDropped.Add(1)
 		return
 	}
@@ -674,9 +703,13 @@ func (g *Gateway) flushRequestLogs() {
 	copy(g.logQueue, g.logQueue[n:])
 	clear(g.logQueue[len(g.logQueue)-n:])
 	g.logQueue = g.logQueue[:len(g.logQueue)-n]
+	parent := g.logDrainContext
 	g.logMu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 	err := g.repos.Request.CreateBatch(ctx, batch)
 	cancel()
 	if err != nil {
@@ -686,12 +719,19 @@ func (g *Gateway) flushRequestLogs() {
 
 	g.logMu.Lock()
 	defer g.logMu.Unlock()
+	if g.logDrainContext != nil && g.logDrainContext.Err() != nil {
+		g.logsDropped.Add(int64(len(g.logQueue)))
+		g.logQueue = nil
+	}
 	if len(g.logQueue) == 0 {
 		g.logScheduled = false
+		if g.logDrained != nil {
+			close(g.logDrained)
+		}
 		return
 	}
 	delay := requestLogFlushInterval
-	if len(g.logQueue) >= requestLogBatchSize {
+	if g.logDrained != nil || len(g.logQueue) >= requestLogBatchSize {
 		delay = 0
 	}
 	time.AfterFunc(delay, g.flushRequestLogs)

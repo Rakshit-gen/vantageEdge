@@ -13,6 +13,7 @@ import (
 	"github.com/vantageedge/backend/internal/models"
 	"github.com/vantageedge/backend/internal/observability"
 	"github.com/vantageedge/backend/internal/repository"
+	"github.com/vantageedge/backend/pkg/logger"
 )
 
 func TestObserveCountsRequest(t *testing.T) {
@@ -65,5 +66,70 @@ func TestRequestLogQueueIsBounded(t *testing.T) {
 	g.flushRequestLogs()
 	if batch := <-recorder.batches; len(batch) != requestLogBatchSize || len(batch[0].Path) > 500 {
 		t.Fatalf("unexpected batch size or path length: %d, %d", len(batch), len(batch[0].Path))
+	}
+}
+
+func TestDrainRequestLogsFlushesMultipleBatchesAndRejectsLateEvents(t *testing.T) {
+	recorder := requestBatchRecorder{batches: make(chan []models.RequestLog, 2)}
+	g := &Gateway{repos: &repository.Repository{Request: recorder}}
+	req := httptest.NewRequest(http.MethodGet, "/x", nil)
+	id := uuid.New()
+	for range requestLogBatchSize + 1 {
+		g.logRequest(id, nil, req, http.StatusOK, time.Millisecond, false, false, "")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := g.DrainRequestLogs(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(recorder.batches) != 2 {
+		t.Fatalf("got %d batches, want 2", len(recorder.batches))
+	}
+	if first, second := <-recorder.batches, <-recorder.batches; len(first) != requestLogBatchSize || len(second) != 1 {
+		t.Fatalf("got batch sizes %d and %d", len(first), len(second))
+	}
+	g.logRequest(id, nil, req, http.StatusOK, time.Millisecond, false, false, "")
+	if got := g.logsDropped.Load(); got != 1 {
+		t.Fatalf("got %d dropped entries, want 1", got)
+	}
+}
+
+type blockedRequestBatchWriter struct {
+	repository.RequestLogRepository
+	started chan struct{}
+}
+
+func (w blockedRequestBatchWriter) CreateBatch(ctx context.Context, _ []models.RequestLog) error {
+	close(w.started)
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestDrainRequestLogsHonorsDeadline(t *testing.T) {
+	writer := blockedRequestBatchWriter{started: make(chan struct{})}
+	g := &Gateway{repos: &repository.Repository{Request: writer}, logger: logger.New("error", "json")}
+	req := httptest.NewRequest(http.MethodGet, "/x", nil)
+	id := uuid.New()
+	for range requestLogBatchSize + 1 {
+		g.logRequest(id, nil, req, http.StatusOK, time.Millisecond, false, false, "")
+	}
+	select {
+	case <-writer.started:
+	case <-time.After(time.Second):
+		t.Fatal("writer did not start")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	if err := g.DrainRequestLogs(ctx); err != context.DeadlineExceeded {
+		t.Fatalf("got %v, want deadline exceeded", err)
+	}
+	wait, stop := context.WithTimeout(context.Background(), 3*time.Second)
+	defer stop()
+	if err := g.DrainRequestLogs(wait); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.logsDropped.Load(); got != requestLogBatchSize+1 {
+		t.Fatalf("got %d dropped entries, want %d", got, requestLogBatchSize+1)
 	}
 }
