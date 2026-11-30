@@ -32,6 +32,7 @@ import (
 	"github.com/vantageedge/backend/internal/models"
 	"github.com/vantageedge/backend/internal/observability"
 	"github.com/vantageedge/backend/internal/ratelimit"
+	"github.com/vantageedge/backend/internal/ratelimit/tokenbucket"
 	"github.com/vantageedge/backend/internal/repository"
 	"github.com/vantageedge/backend/pkg/config"
 	"github.com/vantageedge/backend/pkg/logger"
@@ -53,6 +54,7 @@ type Gateway struct {
 	configCache   *ConfigCache
 	authenticator *middleware.Authenticator
 	limiter       ratelimit.Limiter
+	quotaFallback *tokenbucket.TokenBucket
 	cache         *middleware.ResponseCache
 	proxy         *proxy.ReverseProxy
 	metrics       *observability.Metrics
@@ -94,6 +96,10 @@ func New(cfg *config.Config, repos *repository.Repository, deps Deps, log *logge
 		metrics:       deps.Metrics,
 		healthChecker: deps.HealthChecker,
 		logSem:        make(chan struct{}, 256),
+	}
+
+	if cfg.RateLimit.FailureMode == "local" {
+		g.quotaFallback = tokenbucket.NewTokenBucket(float64(cfg.RateLimit.FallbackBurst), float64(cfg.RateLimit.FallbackRPS))
 	}
 
 	mux := http.NewServeMux()
@@ -174,8 +180,14 @@ func (g *Gateway) handleRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if route.RateLimitEnabled {
-		limited, retryAfter := g.checkRateLimit(ctx, r, route, tenantID, *identity)
-		if limited {
+		quotaStatus, retryAfter := g.checkRateLimit(ctx, r, route, tenantID, *identity)
+		if quotaStatus == http.StatusServiceUnavailable {
+			http.Error(w, "Quota service unavailable", quotaStatus)
+			g.observe(tenantID, route, r, quotaStatus, time.Since(start))
+			g.logRequest(tenantID, &route.ID, r, quotaStatus, time.Since(start), false, false, identity.Method)
+			return
+		}
+		if quotaStatus == http.StatusTooManyRequests {
 			w.Header().Set("Retry-After", fmt.Sprintf("%d", int(retryAfter.Seconds())+1))
 			http.Error(w, "Rate limit exceeded", http.StatusTooManyRequests)
 			g.metrics.RateLimited.WithLabelValues(tenantID.String(), route.ID.String()).Inc()
@@ -398,7 +410,7 @@ func (g *Gateway) writeCachedResponse(w http.ResponseWriter, cached *middleware.
 	w.Write(cached.Body)
 }
 
-func (g *Gateway) checkRateLimit(ctx context.Context, r *http.Request, route *models.Route, tenantID uuid.UUID, identity middleware.Identity) (limited bool, retryAfter time.Duration) {
+func (g *Gateway) checkRateLimit(ctx context.Context, r *http.Request, route *models.Route, tenantID uuid.UUID, identity middleware.Identity) (status int, retryAfter time.Duration) {
 	key := g.rateLimitKey(r, route, tenantID, identity)
 	rps := float64(route.RateLimitRequestsPerSecond)
 	if rps <= 0 {
@@ -409,14 +421,32 @@ func (g *Gateway) checkRateLimit(ctx context.Context, r *http.Request, route *mo
 		burst = g.config.RateLimit.DefaultBurst
 	}
 
-	result, err := g.limiter.Allow(ctx, key, rps, burst)
-	if err != nil {
-		// Fail open: a rate limiter outage must not take down the whole
-		// gateway. It's logged so it's visible in metrics/alerts.
-		g.logger.Error().Err(err).Msg("Rate limiter check failed; allowing request")
-		return false, 0
+	limitCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	result, err := g.limiter.Allow(limitCtx, key, rps, burst)
+	if err == nil {
+		if !result.Allowed {
+			return http.StatusTooManyRequests, result.RetryAfter
+		}
+		return 0, 0
 	}
-	return !result.Allowed, result.RetryAfter
+
+	mode := g.config.RateLimit.FailureMode
+	if mode == "" {
+		mode = "open"
+		if g.config.App.Env == "production" {
+			mode = "closed"
+		}
+	}
+	if g.config.App.Env == "production" && identity.Method != "public" {
+		mode = "closed"
+	}
+	if mode == "open" || (mode == "local" && g.quotaFallback.Allow(1)) {
+		g.metrics.QuotaDegraded.WithLabelValues(mode, "admitted").Inc()
+		return 0, 0
+	}
+	g.metrics.QuotaDegraded.WithLabelValues(mode, "rejected").Inc()
+	return http.StatusServiceUnavailable, 0
 }
 
 func (g *Gateway) rateLimitKey(r *http.Request, route *models.Route, tenantID uuid.UUID, identity middleware.Identity) string {

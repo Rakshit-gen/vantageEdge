@@ -32,6 +32,7 @@ type Metrics struct {
 	RequestDuration *prometheus.HistogramVec
 	CacheResults    *prometheus.CounterVec
 	RateLimited     *prometheus.CounterVec
+	QuotaDegraded   *prometheus.CounterVec
 	OriginErrors    *prometheus.CounterVec
 }
 
@@ -64,6 +65,11 @@ func NewMetrics(namespace string) *Metrics {
 			Name:      "rate_limited_total",
 			Help:      "Requests rejected by rate limiting, labeled by tenant and route.",
 		}, []string{"tenant", "route"}),
+		QuotaDegraded: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "quota_degraded_total",
+			Help:      "Quota dependency failures by degraded policy and admission decision.",
+		}, []string{"mode", "decision"}),
 		OriginErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: namespace,
 			Name:      "origin_errors_total",
@@ -76,6 +82,7 @@ func NewMetrics(namespace string) *Metrics {
 		m.RequestDuration,
 		m.CacheResults,
 		m.RateLimited,
+		m.QuotaDegraded,
 		m.OriginErrors,
 		prometheus.NewGoCollector(),
 		prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}),

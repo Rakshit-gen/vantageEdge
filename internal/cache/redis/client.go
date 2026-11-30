@@ -14,6 +14,26 @@ type Client struct {
 }
 
 func NewClient(redisURL string) (*Client, error) {
+	client, err := openClient(redisURL, false)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := client.client.Ping(ctx).Err(); err != nil {
+		client.Close()
+		return nil, fmt.Errorf("failed to connect to redis: %w", err)
+	}
+	return client, nil
+}
+
+// NewBoundedClient opens a client that can recover from startup outages and
+// does not retry a command whose outcome may be ambiguous.
+func NewBoundedClient(redisURL string) (*Client, error) {
+	return openClient(redisURL, true)
+}
+
+func openClient(redisURL string, bounded bool) (*Client, error) {
 	if redisURL == "" {
 		return nil, fmt.Errorf("redis URL is empty")
 	}
@@ -23,17 +43,15 @@ func NewClient(redisURL string) (*Client, error) {
 		return nil, fmt.Errorf("failed to parse redis URL: %w", err)
 	}
 
-	client := redis.NewClient(opts)
-
-	// Test connection
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	if err := client.Ping(ctx).Err(); err != nil {
-		return nil, fmt.Errorf("failed to connect to redis: %w", err)
+	if bounded {
+		opts.ContextTimeoutEnabled = true
+		opts.DialTimeout = 250 * time.Millisecond
+		opts.ReadTimeout = 250 * time.Millisecond
+		opts.WriteTimeout = 250 * time.Millisecond
+		opts.PoolTimeout = 250 * time.Millisecond
+		opts.MaxRetries = -1
 	}
-
-	return &Client{client: client}, nil
+	return &Client{client: redis.NewClient(opts)}, nil
 }
 
 // Get retrieves a value from cache

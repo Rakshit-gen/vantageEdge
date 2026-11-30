@@ -76,9 +76,12 @@ type ClerkConfig struct {
 }
 
 type RateLimitConfig struct {
-	Enabled      bool
-	DefaultRPS   int
-	DefaultBurst int
+	Enabled       bool
+	DefaultRPS    int
+	DefaultBurst  int
+	FailureMode   string
+	FallbackRPS   int
+	FallbackBurst int
 }
 
 type CacheConfig struct {
@@ -159,9 +162,12 @@ func Load() (*Config, error) {
 			Audience:       getEnv("JWT_AUDIENCE", ""),
 		},
 		RateLimit: RateLimitConfig{
-			Enabled:      getEnvAsBool("RATE_LIMIT_ENABLED", true),
-			DefaultRPS:   getEnvAsInt("RATE_LIMIT_DEFAULT_RPS", 100),
-			DefaultBurst: getEnvAsInt("RATE_LIMIT_DEFAULT_BURST", 200),
+			Enabled:       getEnvAsBool("RATE_LIMIT_ENABLED", true),
+			DefaultRPS:    getEnvAsInt("RATE_LIMIT_DEFAULT_RPS", 100),
+			DefaultBurst:  getEnvAsInt("RATE_LIMIT_DEFAULT_BURST", 200),
+			FailureMode:   getEnv("RATE_LIMIT_FAILURE_MODE", ""),
+			FallbackRPS:   getEnvAsInt("RATE_LIMIT_FALLBACK_RPS", 10),
+			FallbackBurst: getEnvAsInt("RATE_LIMIT_FALLBACK_BURST", 10),
 		},
 		Cache: CacheConfig{
 			Enabled:    getEnvAsBool("CACHE_ENABLED", true),
@@ -239,6 +245,16 @@ func (c *Config) Validate() error {
 
 	if c.Redis.Host == "" {
 		return fmt.Errorf("REDIS_HOST is required")
+	}
+
+	switch c.RateLimit.FailureMode {
+	case "", "open", "closed":
+	case "local":
+		if c.RateLimit.FallbackRPS <= 0 || c.RateLimit.FallbackBurst <= 0 {
+			return fmt.Errorf("local rate-limit fallback requires positive rate and burst")
+		}
+	default:
+		return fmt.Errorf("RATE_LIMIT_FAILURE_MODE must be open, closed, or local")
 	}
 
 	if c.App.Env == "production" {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"syscall"
@@ -94,17 +95,22 @@ func main() {
 	apiKeyValidator := apikey.NewValidator(repos)
 	authenticator := middleware.NewAuthenticator(jwtValidator, apiKeyValidator, repos.User)
 
-	// Redis backs both rate limiting and caching in production: it's the
-	// only way multiple gateway replicas share limiter/cache state. If it's
-	// unreachable at startup, fall back to single-process in-memory
-	// implementations rather than refusing to start — a degraded gateway
-	// (correct behavior per-instance, but not correct across replicas) is
-	// better than no gateway.
 	var limiter ratelimit.Limiter
 	var respCache *middleware.ResponseCache
-	redisClient, err := redispkg.NewClient(fmt.Sprintf("redis://:%s@%s/%d", cfg.Redis.Password, cfg.Redis.Address(), cfg.Redis.DB))
+	redisURL := (&url.URL{
+		Scheme: "redis", User: url.UserPassword("", cfg.Redis.Password),
+		Host: cfg.Redis.Address(), Path: fmt.Sprintf("/%d", cfg.Redis.DB),
+	}).String()
+	openRedis := redispkg.NewClient
+	if production {
+		openRedis = redispkg.NewBoundedClient
+	}
+	redisClient, err := openRedis(redisURL)
 	if err != nil {
-		log.Warn().Err(err).Msg("Redis unavailable at startup; falling back to in-memory rate limiting and caching (not safe across multiple gateway replicas)")
+		if production {
+			log.Fatal().Err(err).Msg("Invalid Redis configuration")
+		}
+		log.Warn().Err(err).Msg("Redis unavailable; using development memory stores")
 		limiter = ratelimit.NewMemoryLimiter()
 		respCache = middleware.NewResponseCache(middleware.NewMemoryStore())
 	} else {
