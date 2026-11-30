@@ -170,6 +170,8 @@ func toFloat64(v interface{}) float64 {
 // MemoryLimiter is a single-process fallback used when Redis is unavailable
 // or rate limiting is running in a dev/single-instance setup. It is NOT
 // correct across multiple gateway replicas.
+const maxMemoryBuckets = 4096
+
 type MemoryLimiter struct {
 	mu      sync.Mutex
 	buckets map[string]*tokenbucket.TokenBucket
@@ -197,13 +199,18 @@ func (l *MemoryLimiter) Allow(_ context.Context, key string, rps float64, burst 
 	l.mu.Lock()
 	bucket, ok := l.buckets[bucketKey]
 	if !ok {
+		if len(l.buckets) >= maxMemoryBuckets {
+			l.mu.Unlock()
+			// Refuse new identities until fully replenished buckets are
+			// removed. Evicting a depleted bucket would reset its quota.
+			return Result{Allowed: false, RetryAfter: time.Second}, nil
+		}
 		bucket = tokenbucket.NewTokenBucket(float64(burst), rps)
 		l.buckets[bucketKey] = bucket
 	}
-	l.mu.Unlock()
-
 	allowed := bucket.Allow(1)
 	available := bucket.GetAvailableTokens()
+	l.mu.Unlock()
 	result := Result{Allowed: allowed, Remaining: int(available)}
 	if !allowed {
 		// Time until one whole token is back, like the Redis limiter, not a

@@ -2,6 +2,7 @@ package ratelimit
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -94,5 +95,23 @@ func TestMemoryLimiter_RetryAfterCountsPartialRefill(t *testing.T) {
 	}
 	if r.RetryAfter <= 0 || r.RetryAfter >= 60*time.Millisecond {
 		t.Fatalf("RetryAfter = %v, want under 60ms (the rest of the token), not the full 100ms", r.RetryAfter)
+	}
+}
+
+func TestMemoryLimiterDeniesNewKeysAtCapacity(t *testing.T) {
+	limiter := NewMemoryLimiter()
+	ctx := context.Background()
+	for i := range maxMemoryBuckets {
+		if result, err := limiter.Allow(ctx, strconv.Itoa(i), 0.001, 1); err != nil || !result.Allowed {
+			t.Fatalf("bucket %d: result=%+v err=%v", i, result, err)
+		}
+	}
+	for _, key := range []string{"new", "0"} {
+		if result, err := limiter.Allow(ctx, key, 0.001, 1); err != nil || result.Allowed {
+			t.Fatalf("capacity or exhausted bucket admitted %q: result=%+v err=%v", key, result, err)
+		}
+	}
+	if got := len(limiter.buckets); got != maxMemoryBuckets {
+		t.Fatalf("got %d buckets", got)
 	}
 }
