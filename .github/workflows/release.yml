@@ -36,21 +36,24 @@ jobs:
       - name: Build archives and generate SPDX SBOMs
         run: |
           mkdir dist
+          source_date=$(git show -s --format=%ct HEAD)
+          scanner=$(mktemp -d)
+          GOBIN="$scanner" go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
           for arch in amd64 arm64; do
             label="vantageedge-${GITHUB_REF_NAME}-linux-$arch"
             staging=$(mktemp -d)
             for app in gateway control-plane migrator; do
               CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "$staging/$app" "./cmd/$app"
+              "$scanner/govulncheck" -mode=binary "$staging/$app"
             done
             cp -r migrations "$staging/"
             syft scan "dir:$staging" -o "spdx-json=dist/$label.spdx.json"
-            tar -C "$staging" -czf "dist/$label.tar.gz" .
+            tar --sort=name --mtime="@$source_date" --owner=0 --group=0 --numeric-owner \
+              -C "$staging" -cf - . | gzip -n > "dist/$label.tar.gz"
           done
           (cd dist && sha256sum -- *.tar.gz *.spdx.json > checksums.txt)
       - name: Sign checksums
-        env:
-          COSIGN_YES: 'true'
-        run: cosign sign-blob --bundle dist/checksums.bundle dist/checksums.txt
+        run: cosign sign-blob --yes --bundle dist/checksums.bundle dist/checksums.txt
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
         with:
           subject-checksums: dist/checksums.txt

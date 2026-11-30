@@ -40,3 +40,18 @@ Apply migrations 000010 and 000011 during a coordinated control-plane and gatewa
 Production requires tenant requests to use `<tenant>.<GATEWAY_DOMAIN>`. A supplied `X-Tenant-Subdomain` must agree with the hostname. Configure wildcard DNS and ingress certificates for the tenant namespace. The development hostname and header selectors remain available on development instances.
 
 `GATEWAY_TRUSTED_PROXY_CIDRS` contains space-separated CIDRs. Only include proxy addresses controlled by the operator. Each trusted ingress hop must append its observed peer to `X-Forwarded-For`, and the nearest trusted proxy must overwrite `X-Forwarded-Proto`. Direct clients are identified by their socket address.
+
+## Verify a tagged release
+
+The release workflow targets Linux amd64 and arm64. Download the archive and its SPDX file alongside `checksums.txt` and `checksums.bundle`. From that directory, substitute the downloaded tag and archive name.
+
+```sh
+cosign verify-blob --bundle checksums.bundle \
+  --certificate-identity "https://github.com/Rakshit-gen/vantageEdge/.github/workflows/release.yml@refs/tags/$tag" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
+sha256sum --check --ignore-missing checksums.txt
+gh attestation verify "$archive" --repo Rakshit-gen/vantageEdge \
+  --signer-workflow Rakshit-gen/vantageEdge/.github/workflows/release.yml
+```
+
+Hosted release publication and independent signature verification remain unverified.
