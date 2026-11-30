@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -63,15 +64,10 @@ type Gateway struct {
 	metrics       *observability.Metrics
 	healthChecker *loadbalancer.HealthChecker
 
-	// logSem bounds how many request-log writes can be in flight at once.
-	// Without it a traffic spike spawns one goroutine per request against
-	// a fixed-size DB pool: tens of thousands of goroutines pile up waiting
-	// for a connection, and the contention starves the pool for everything
-	// else that shares it. Past the cap, log writes are dropped (counted in
-	// logsDropped) rather than queued — an analytics gap is survivable,
-	// unbounded goroutine growth on the serving path is not.
-	logSem      chan struct{}
-	logsDropped atomic.Int64
+	logMu        sync.Mutex
+	logQueue     []models.RequestLog
+	logScheduled bool
+	logsDropped  atomic.Int64
 }
 
 // Deps bundles everything the gateway needs beyond config/repos/logger, so
@@ -100,7 +96,10 @@ func New(cfg *config.Config, repos *repository.Repository, deps Deps, log *logge
 		proxy:         deps.Proxy,
 		metrics:       deps.Metrics,
 		healthChecker: deps.HealthChecker,
-		logSem:        make(chan struct{}, 256),
+	}
+
+	if g.metrics != nil {
+		g.metrics.RegisterRequestLogDrops(g.logsDropped.Load)
 	}
 
 	if cfg.RateLimit.FailureMode == "local" {
@@ -592,43 +591,73 @@ func subdomainFromHost(host string) (string, error) {
 	return parts[0], nil
 }
 
+const (
+	maxPendingRequestLogs   = 1024
+	requestLogBatchSize     = 128
+	requestLogFlushInterval = 100 * time.Millisecond
+)
+
 func (g *Gateway) logRequest(tenantID uuid.UUID, routeID *uuid.UUID, r *http.Request, statusCode int, duration time.Duration, cacheHit, rateLimited bool, authMethod string) {
 	if tenantID == uuid.Nil {
 		return
 	}
-	// Fire-and-forget on a bounded timeout: request logging must never add
-	// latency to (or fail) the request it's describing. logSem caps the
-	// number of these in flight — past the cap the write is dropped, not
-	// queued (see the field comment).
-	select {
-	case g.logSem <- struct{}{}:
-	default:
+	g.logMu.Lock()
+	defer g.logMu.Unlock()
+	if len(g.logQueue) >= maxPendingRequestLogs {
 		g.logsDropped.Add(1)
 		return
 	}
-	go func() {
-		defer func() { <-g.logSem }()
+	entry := models.RequestLog{
+		TenantID: tenantID, RouteID: routeID, Method: boundedString(r.Method, 10),
+		Path: boundedString(r.URL.Path, 500), StatusCode: statusCode,
+		ResponseTimeMs: int(duration.Milliseconds()), CacheHit: cacheHit,
+		RateLimited: rateLimited, CreatedAt: time.Now(),
+	}
+	if authMethod != "" {
+		entry.AuthMethod = &authMethod
+	}
+	g.logQueue = append(g.logQueue, entry)
+	if !g.logScheduled {
+		g.logScheduled = true
+		time.AfterFunc(requestLogFlushInterval, g.flushRequestLogs)
+	}
+}
 
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
+func boundedString(value string, limit int) string {
+	if len(value) > limit {
+		value = value[:limit]
+	}
+	return strings.Clone(strings.ReplaceAll(strings.ToValidUTF8(value, ""), "\x00", ""))
+}
 
-		log := &models.RequestLog{
-			TenantID:       tenantID,
-			RouteID:        routeID,
-			Method:         r.Method,
-			Path:           r.URL.Path,
-			StatusCode:     statusCode,
-			ResponseTimeMs: int(duration.Milliseconds()),
-			CacheHit:       cacheHit,
-			RateLimited:    rateLimited,
-		}
-		if authMethod != "" {
-			log.AuthMethod = &authMethod
-		}
-		if err := g.repos.Request.Create(ctx, log); err != nil {
-			g.logger.Debug().Err(err).Msg("Failed to write request log")
-		}
-	}()
+func (g *Gateway) flushRequestLogs() {
+	g.logMu.Lock()
+	n := min(len(g.logQueue), requestLogBatchSize)
+	batch := append([]models.RequestLog(nil), g.logQueue[:n]...)
+	copy(g.logQueue, g.logQueue[n:])
+	clear(g.logQueue[len(g.logQueue)-n:])
+	g.logQueue = g.logQueue[:len(g.logQueue)-n]
+	g.logMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	err := g.repos.Request.CreateBatch(ctx, batch)
+	cancel()
+	if err != nil {
+		g.logsDropped.Add(int64(len(batch)))
+		g.logger.Debug().Err(err).Msg("Failed to write request log batch")
+	}
+
+	g.logMu.Lock()
+	defer g.logMu.Unlock()
+	if len(g.logQueue) == 0 {
+		g.logScheduled = false
+		return
+	}
+	delay := requestLogFlushInterval
+	if len(g.logQueue) >= requestLogBatchSize {
+		delay = 0
+	}
+	time.AfterFunc(delay, g.flushRequestLogs)
 }
 
 // maxCacheableBodyBytes caps how large a response body this gateway will

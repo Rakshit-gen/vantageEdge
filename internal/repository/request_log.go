@@ -11,6 +11,7 @@ import (
 
 type RequestLogRepository interface {
 	Create(ctx context.Context, log *models.RequestLog) error
+	CreateBatch(ctx context.Context, batch []models.RequestLog) error
 
 	// Read side — powers GET /api/v1/analytics. Every method is scoped to a
 	// single tenant and a time window; nothing here returns cross-tenant data.
@@ -61,6 +62,19 @@ func (r *requestLogRepository) Create(ctx context.Context, log *models.RequestLo
 	_, err := r.db.ExecContext(ctx, query,
 		log.TenantID, log.RouteID, log.UserID, log.Method, log.Path,
 		log.StatusCode, log.ResponseTimeMs, log.CacheHit, log.RateLimited, log.AuthMethod, log.TraceID)
+	return err
+}
+
+// CreateBatch writes one bounded telemetry batch in a single statement.
+func (r *requestLogRepository) CreateBatch(ctx context.Context, batch []models.RequestLog) error {
+	if len(batch) == 0 {
+		return nil
+	}
+	const query = `INSERT INTO request_logs (tenant_id, route_id, user_id, method, path, status_code,
+		response_time_ms, cache_hit, rate_limited, auth_method, trace_id, created_at)
+		VALUES (:tenant_id, :route_id, :user_id, :method, :path, :status_code, :response_time_ms,
+		:cache_hit, :rate_limited, :auth_method, :trace_id, :created_at)`
+	_, err := r.db.NamedExecContext(ctx, query, batch)
 	return err
 }
 

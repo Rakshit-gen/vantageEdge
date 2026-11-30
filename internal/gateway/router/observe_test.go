@@ -1,8 +1,10 @@
 package router
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +12,7 @@ import (
 	dto "github.com/prometheus/client_model/go"
 	"github.com/vantageedge/backend/internal/models"
 	"github.com/vantageedge/backend/internal/observability"
+	"github.com/vantageedge/backend/internal/repository"
 )
 
 func TestObserveCountsRequest(t *testing.T) {
@@ -35,5 +38,32 @@ func TestUnknownTenantSkipsAnalytics(t *testing.T) {
 	g.logRequest(uuid.Nil, nil, httptest.NewRequest(http.MethodGet, "/x", nil), http.StatusNotFound, 0, false, false, "")
 	if g.logsDropped.Load() != 0 {
 		t.Fatal("unknown tenant entered analytics accounting")
+	}
+}
+
+type requestBatchRecorder struct {
+	repository.RequestLogRepository
+	batches chan []models.RequestLog
+}
+
+func (r requestBatchRecorder) CreateBatch(_ context.Context, batch []models.RequestLog) error {
+	r.batches <- batch
+	return nil
+}
+
+func TestRequestLogQueueIsBounded(t *testing.T) {
+	recorder := requestBatchRecorder{batches: make(chan []models.RequestLog, 16)}
+	g := &Gateway{repos: &repository.Repository{Request: recorder}, logScheduled: true}
+	req := httptest.NewRequest(http.MethodGet, "/long/"+strings.Repeat("x", 1000), nil)
+	id := uuid.New()
+	for range maxPendingRequestLogs + 1 {
+		g.logRequest(id, nil, req, http.StatusOK, time.Millisecond, false, false, "public")
+	}
+	if g.logsDropped.Load() != 1 {
+		t.Fatalf("expected a capacity drop, got %d", g.logsDropped.Load())
+	}
+	g.flushRequestLogs()
+	if batch := <-recorder.batches; len(batch) != requestLogBatchSize || len(batch[0].Path) > 500 {
+		t.Fatalf("unexpected batch size or path length: %d, %d", len(batch), len(batch[0].Path))
 	}
 }

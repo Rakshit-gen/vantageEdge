@@ -392,3 +392,25 @@ func TestIntegration_ConfigRevisionFollowsCommittedChanges(t *testing.T) {
 		t.Fatalf("committed policy missing: revision %d, status %s", after.Revision, after.Tenant.Status)
 	}
 }
+
+func TestIntegration_RequestLogBatchPersistsEvents(t *testing.T) {
+	db := testDB(t)
+	repos := New(db)
+	ctx := context.Background()
+	tenant := &models.Tenant{Name: "Telemetry", Subdomain: "it-" + uuid.NewString()[:8], Status: "active"}
+	if err := repos.Tenant.Create(ctx, tenant); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repos.Tenant.Delete(ctx, tenant.ID) })
+	created := time.Now().Add(-time.Minute)
+	if err := repos.Request.CreateBatch(ctx, []models.RequestLog{
+		{TenantID: tenant.ID, Method: "GET", Path: "/one", StatusCode: 200, CreatedAt: created},
+		{TenantID: tenant.ID, Method: "GET", Path: "/two", StatusCode: 502, CreatedAt: created},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	summary, err := repos.Request.Summary(ctx, tenant.ID, created.Add(-time.Second))
+	if err != nil || summary.TotalRequests != 2 || summary.ErrorRequests != 1 {
+		t.Fatalf("unexpected aggregate: %+v, %v", summary, err)
+	}
+}
