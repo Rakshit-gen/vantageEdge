@@ -251,18 +251,9 @@ func (s *routeService) AddRouteOrigin(ctx context.Context, routeID, originID uui
 }
 
 func (s *routeService) RemoveRouteOrigin(ctx context.Context, routeID, originID uuid.UUID) error {
-	// A route with an empty pool can never be proxied, so refuse to remove
-	// the last origin rather than silently leaving the route unservable.
 	route, err := s.repos.Route.GetByID(ctx, routeID)
 	if err != nil {
 		return err
-	}
-	origins, err := s.repos.Route.ListOrigins(ctx, routeID)
-	if err != nil {
-		return err
-	}
-	if len(origins) <= 1 {
-		return fmt.Errorf("cannot remove the last origin from a route's pool")
 	}
 	if err := s.repos.Route.RemoveOrigin(ctx, routeID, originID); err != nil {
 		return err

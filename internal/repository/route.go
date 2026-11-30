@@ -2,6 +2,9 @@ package repository
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+
 	"github.com/google/uuid"
 	"github.com/vantageedge/backend/internal/models"
 	"github.com/vantageedge/backend/pkg/database"
@@ -39,7 +42,8 @@ func (r *routeRepository) Create(ctx context.Context, route *models.Route) error
 	          rate_limit_enabled, rate_limit_requests_per_second, rate_limit_burst, rate_limit_key_strategy,
 	          cache_enabled, cache_ttl_seconds, cache_key_pattern, cache_bypass_rules,
 	          request_headers, response_headers, timeout_seconds, retry_attempts, load_balancing, metadata, required_scopes, is_active)
-	          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
+	          SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23
+	          FROM origins WHERE id = $2 AND tenant_id = $1
 	          RETURNING id, created_at, updated_at`
 	if err := tx.QueryRowxContext(ctx, query,
 		route.TenantID, route.OriginID, route.Name, route.PathPattern, route.Methods, route.Priority, route.AuthMode,
@@ -117,14 +121,52 @@ func (r *routeRepository) ListOrigins(ctx context.Context, routeID uuid.UUID) ([
 	return origins, err
 }
 
+var ErrLastRouteOrigin = errors.New("cannot remove the last origin from a route's pool")
+
 func (r *routeRepository) AddOrigin(ctx context.Context, routeID, originID uuid.UUID) error {
-	query := `INSERT INTO route_origins (route_id, origin_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`
-	_, err := r.db.ExecContext(ctx, query, routeID, originID)
-	return err
+	const query = `WITH eligible AS (
+		SELECT r.id AS route_id, o.id AS origin_id FROM routes r
+		JOIN origins o ON o.tenant_id = r.tenant_id
+		WHERE r.id = $1 AND o.id = $2
+	), added AS (
+		INSERT INTO route_origins (route_id, origin_id)
+		SELECT route_id, origin_id FROM eligible ON CONFLICT DO NOTHING
+	)
+	SELECT EXISTS (SELECT 1 FROM eligible)`
+	var eligible bool
+	if err := r.db.GetContext(ctx, &eligible, query, routeID, originID); err != nil {
+		return err
+	}
+	if !eligible {
+		return sql.ErrNoRows
+	}
+	return nil
 }
 
 func (r *routeRepository) RemoveOrigin(ctx context.Context, routeID, originID uuid.UUID) error {
-	query := `DELETE FROM route_origins WHERE route_id = $1 AND origin_id = $2`
-	_, err := r.db.ExecContext(ctx, query, routeID, originID)
-	return err
+	tx, err := r.db.BeginTxx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	// Serialize removals before counting. A separate SELECT at READ
+	// COMMITTED sees any removal committed while acquiring the lock.
+	var locked uuid.UUID
+	if err := tx.GetContext(ctx, &locked, "SELECT id FROM routes WHERE id = $1 FOR UPDATE", routeID); err != nil {
+		return err
+	}
+	var remaining int
+	if err := tx.GetContext(ctx, &remaining, `SELECT count(*) FROM route_origins ro
+		JOIN origins o ON o.id = ro.origin_id JOIN routes r ON r.id = ro.route_id
+		WHERE ro.route_id = $1 AND ro.origin_id <> $2 AND o.tenant_id = r.tenant_id`, routeID, originID); err != nil {
+		return err
+	}
+	if remaining == 0 {
+		return ErrLastRouteOrigin
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM route_origins WHERE route_id = $1 AND origin_id = $2", routeID, originID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

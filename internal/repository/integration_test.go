@@ -16,6 +16,8 @@ package repository
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"os"
 	"strconv"
 	"testing"
@@ -163,6 +165,51 @@ func TestIntegration_TenantOriginRouteLifecycle(t *testing.T) {
 	saved, err := repos.Route.GetByID(ctx, inactive.ID)
 	if err != nil || saved.IsActive {
 		t.Fatalf("inactive route must remain inactive: route=%+v err=%v", saved, err)
+	}
+
+	other := &models.Tenant{Name: "Other Tenant", Subdomain: "it-" + uuid.NewString()[:8], Status: "active"}
+	if err := repos.Tenant.Create(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repos.Tenant.Delete(ctx, other.ID) })
+	foreign := &models.Origin{TenantID: other.ID, Name: "foreign", URL: "https://example.invalid"}
+	if err := repos.Origin.Create(ctx, foreign); err != nil {
+		t.Fatal(err)
+	}
+	if err := repos.Route.AddOrigin(ctx, route.ID, foreign.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("cross-tenant pool add: got %v", err)
+	}
+	foreignRoute := *route
+	foreignRoute.OriginID = foreign.ID
+	foreignRoute.PathPattern = "/foreign"
+	if err := repos.Route.Create(ctx, &foreignRoute); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("cross-tenant primary origin: got %v", err)
+	}
+
+	start := make(chan struct{})
+	removed := make(chan error, 2)
+	for _, id := range []uuid.UUID{origin.ID, secondOrigin.ID} {
+		go func() {
+			<-start
+			removed <- repos.Route.RemoveOrigin(ctx, route.ID, id)
+		}()
+	}
+	close(start)
+	success, rejected := 0, 0
+	for range 2 {
+		err := <-removed
+		switch {
+		case err == nil:
+			success++
+		case errors.Is(err, ErrLastRouteOrigin):
+			rejected++
+		default:
+			t.Fatalf("unexpected remove error: %v", err)
+		}
+	}
+	pool, err = repos.Route.ListOrigins(ctx, route.ID)
+	if err != nil || len(pool) != 1 || success != 1 || rejected != 1 {
+		t.Fatalf("removals=%d, rejections=%d, pool=%v, err=%v", success, rejected, pool, err)
 	}
 
 	// Cleanup (cascades to route_origins via FK ON DELETE CASCADE).
