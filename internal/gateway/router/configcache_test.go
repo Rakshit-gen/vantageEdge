@@ -281,3 +281,41 @@ func TestConfigCache_RejectsOldOrDeletedConfig(t *testing.T) {
 		})
 	}
 }
+
+type blockedConfigSource struct {
+	started chan struct{}
+	release chan struct{}
+	config  *tenantConfig
+}
+
+func (s *blockedConfigSource) Fetch(ctx context.Context, _ string) (*tenantConfig, error) {
+	close(s.started)
+	select {
+	case <-s.release:
+		return s.config, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestConfigCacheDiscardsFetchOverlappingInvalidation(t *testing.T) {
+	source := &blockedConfigSource{
+		started: make(chan struct{}), release: make(chan struct{}),
+		config: &tenantConfig{tenantID: uuid.New(), status: "active"},
+	}
+	cache := NewConfigCache(source, time.Second)
+	result := make(chan error, 1)
+	go func() {
+		_, err := cache.get(context.Background(), "acme")
+		result <- err
+	}()
+	<-source.started
+	cache.Invalidate(source.config.tenantID.String())
+	close(source.release)
+	if err := <-result; !errors.Is(err, errConfigInvalidated) {
+		t.Fatalf("got %v, want invalidated fetch", err)
+	}
+	if _, ok := cache.bySubdomain["acme"]; ok {
+		t.Fatal("invalidated result was published")
+	}
+}

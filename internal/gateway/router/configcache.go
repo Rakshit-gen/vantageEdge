@@ -46,13 +46,16 @@ type ConfigCache struct {
 	source ConfigSource
 	ttl    time.Duration
 
-	mu             sync.RWMutex
-	bySubdomain    map[string]configCacheEntry
-	subdomainByTID map[string]string    // tenantID string -> subdomain, for invalidation lookups
-	inflight       map[string]*cfgFetch // subdomain -> in-progress fetch, for single-flighting
+	mu                     sync.RWMutex
+	invalidationGeneration uint64
+	bySubdomain            map[string]configCacheEntry
+	subdomainByTID         map[string]string    // tenantID string -> subdomain, for invalidation lookups
+	inflight               map[string]*cfgFetch // subdomain -> in-progress fetch, for single-flighting
 }
 
 const maxStaleConfigAge = 30 * time.Second
+
+var errConfigInvalidated = errors.New("configuration invalidated during fetch")
 
 type configCacheEntry struct {
 	config      *tenantConfig
@@ -91,6 +94,7 @@ func NewConfigCache(source ConfigSource, ttl time.Duration) *ConfigCache {
 func (c *ConfigCache) Invalidate(tenantID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.invalidationGeneration++
 	if subdomain, ok := c.subdomainByTID[tenantID]; ok {
 		delete(c.bySubdomain, subdomain)
 		delete(c.subdomainByTID, tenantID)
@@ -125,6 +129,7 @@ func (c *ConfigCache) get(ctx context.Context, subdomain string) (*tenantConfig,
 	}
 	fl := &cfgFetch{done: make(chan struct{})}
 	c.inflight[subdomain] = fl
+	generation := c.invalidationGeneration
 	c.mu.Unlock()
 
 	// Detach from this one request's context: the shared fetch must not be
@@ -136,6 +141,14 @@ func (c *ConfigCache) get(ctx context.Context, subdomain string) (*tenantConfig,
 
 	c.mu.Lock()
 	delete(c.inflight, subdomain)
+	if generation != c.invalidationGeneration {
+		// An initial lookup may not know the tenant ID before the fetch
+		// returns, so discard results that overlap any invalidation.
+		fl.err = errConfigInvalidated
+		close(fl.done)
+		c.mu.Unlock()
+		return nil, fl.err
+	}
 	if err == nil {
 		now := time.Now()
 		c.bySubdomain[subdomain] = configCacheEntry{config: cfg, expiresAt: now.Add(c.ttl), usableUntil: now.Add(c.ttl + maxStaleConfigAge)}
@@ -164,7 +177,7 @@ func (c *ConfigCache) resultOrStale(subdomain string, fl *cfgFetch) (*tenantConf
 	c.mu.RLock()
 	entry, ok := c.bySubdomain[subdomain]
 	c.mu.RUnlock()
-	if ok && !errors.Is(fl.err, ErrTenantNotFound) && time.Now().Before(entry.usableUntil) {
+	if ok && !errors.Is(fl.err, ErrTenantNotFound) && !errors.Is(fl.err, errConfigInvalidated) && time.Now().Before(entry.usableUntil) {
 		return entry.config, nil
 	}
 	return nil, fl.err
