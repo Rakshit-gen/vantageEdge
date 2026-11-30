@@ -60,3 +60,5 @@ Hosted release publication and independent signature verification remain unverif
 ## Readiness and cache isolation
 
 Use `/health` for liveness and `/ready` for readiness. Readiness checks PostgreSQL, plus the authenticated configuration RPC and production quota Redis where configured for the gateway. It fails during shutdown. The production response cache is off by default. When enabling it, set `CACHE_REDIS_URL` to a dedicated Redis instance, separate from quota state. A second database number or alias to the same server does not provide eviction isolation.
+
+Production quota Redis requires a TLS-enabled endpoint at `REDIS_HOST` and `REDIS_PORT`. Set the DNS hostname covered by its server certificate and ensure the issuer is in the gateway's trust store. Install a private issuer through the runtime trust store when applicable.
