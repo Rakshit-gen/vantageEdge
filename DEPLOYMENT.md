@@ -21,4 +21,10 @@ Both services need `CONFIG_RPC_CA_FILE`, `CONFIG_RPC_CERT_FILE`, and `CONFIG_RPC
 - Control plane production bind defaults to loopback. Set `CONFIG_RPC_BIND_HOST` to an intended private interface for remote gateways and enforce the boundary on the network.
 - Keep certificate mounts read-only and provision replacements before expiration. Restart to apply changes to trust roots and allowed identities.
 
+## Gateway policy settings
+
+- Set `JWT_ISSUER` and `JWT_AUDIENCE` to values issued for this deployment.
+- Gateway production egress permits ports 80 and 443 by default. `UPSTREAM_EXTRA_PORTS` adds space-separated ports. `UPSTREAM_PRIVATE_CIDRS` admits space-separated RFC 1918 or IPv6 ULA ranges after reserved address checks. These settings apply across the gateway process.
+- `RATE_LIMIT_FAILURE_MODE` accepts `closed`, `open` or `local`. Production defaults to `closed`, and authenticated production routes always close on quota backend failure. In local mode one token bucket caps degraded admission per gateway using `RATE_LIMIT_FALLBACK_RPS` and `RATE_LIMIT_FALLBACK_BURST`. This budget is shared by eligible traffic and multiplies with the replica count.
+
 Production Compose, Kubernetes and Helm packaging, readiness, backup and restore automation, and a supported mixed-version upgrade policy remain open release gates.

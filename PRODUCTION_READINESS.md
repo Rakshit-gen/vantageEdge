@@ -4,7 +4,7 @@
 
 | Release gate | Evidence |
 |---|---|
-| Local race suite and vet | Passed on Go 1.25.4. |
+| Local race suite and vet | Passed on Go 1.25.4, including the cache admission changes. |
 | Fresh schema, legacy upgrade, parallel migration | Passed on disposable local PostgreSQL. First-route HTTP traffic, image startup and operator onboarding remain unverified. |
 | Authentication, authorization and tenant isolation | Configuration transport handshake matrix passed locally. Full data-plane and administrative matrices remain unverified. |
 | Configuration and revocation SLA | Unverified. A local stale ceiling exists. Distributed versioning and reconciliation remain open. |

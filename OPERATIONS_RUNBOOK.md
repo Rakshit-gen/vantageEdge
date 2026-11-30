@@ -10,7 +10,7 @@ Check TLS validity and trust, the configured server DNS name, client URI SAN all
 
 ## Dependency and traffic failures
 
-Check gateway status, error and duration series before restarting services. During Redis failure the current rate limiter can admit traffic despite configured quotas. During PostgreSQL authentication lookup failures a protected route can return 401 for a valid credential. Treat those symptoms as potentially dependency-related and verify the dependencies before making credential or quota changes.
+Check gateway status, error and duration series before restarting services. During Redis failure, inspect `vantageedge_gateway_quota_degraded_total`. The default production policy returns 503 for rate-limited traffic when quota checks fail. An explicitly configured public-route exception may admit traffic under degraded conditions. During PostgreSQL authentication lookup failures a protected route can return 401 for a valid credential. Treat those symptoms as potentially dependency-related and verify the dependencies before making credential or quota changes.
 
 API-key usage writing is best effort with eight in-flight slots per validator. Analytics skips unknown tenants and can drop traffic records under contention. These counters cannot replace durable administrative audit records.
 
