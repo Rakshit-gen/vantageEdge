@@ -35,7 +35,7 @@ type CreateRouteRequest struct {
 	Priority                   int       `json:"priority"`
 	AuthMode                   string    `json:"auth_mode"`
 	RequiredScopes             []string  `json:"required_scopes"`
-	IsActive                   bool      `json:"is_active"`
+	IsActive                   *bool     `json:"is_active"`
 	RateLimitEnabled           bool      `json:"rate_limit_enabled"`
 	RateLimitRequestsPerSecond int       `json:"rate_limit_requests_per_second"`
 	RateLimitBurst             int       `json:"rate_limit_burst"`
@@ -124,7 +124,7 @@ func (s *routeService) CreateRoute(ctx context.Context, req *CreateRouteRequest)
 		Priority:                   req.Priority,
 		AuthMode:                   req.AuthMode,
 		RequiredScopes:             models.StringArray(req.RequiredScopes),
-		IsActive:                   req.IsActive,
+		IsActive:                   req.IsActive == nil || *req.IsActive,
 		RateLimitEnabled:           req.RateLimitEnabled,
 		RateLimitRequestsPerSecond: req.RateLimitRequestsPerSecond,
 		RateLimitBurst:             req.RateLimitBurst,

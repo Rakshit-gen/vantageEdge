@@ -154,6 +154,17 @@ func TestIntegration_TenantOriginRouteLifecycle(t *testing.T) {
 		t.Fatalf("Update did not persist rate_limit_requests_per_second/cache_enabled, got %+v", reloaded)
 	}
 
+	inactive := *route
+	inactive.PathPattern = "/inactive"
+	inactive.IsActive = false
+	if err := repos.Route.Create(ctx, &inactive); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := repos.Route.GetByID(ctx, inactive.ID)
+	if err != nil || saved.IsActive {
+		t.Fatalf("inactive route must remain inactive: route=%+v err=%v", saved, err)
+	}
+
 	// Cleanup (cascades to route_origins via FK ON DELETE CASCADE).
 	_ = repos.Route.Delete(ctx, route.ID)
 	_ = repos.Origin.Delete(ctx, origin.ID)
