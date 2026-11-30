@@ -29,7 +29,8 @@ import (
 
 // Identity describes who (if anyone) authenticated the current request.
 type Identity struct {
-	Method      string // "public", "jwt", or "apikey"
+	Method      string // "public", "jwt", "apikey", or "both"
+	UserID      *uuid.UUID
 	TenantID    uuid.UUID
 	ClerkUserID string
 	APIKeyID    *uuid.UUID
@@ -88,15 +89,36 @@ func (a *Authenticator) Authenticate(ctx context.Context, r *http.Request, route
 	case "jwt_required":
 		return check(a.authenticateJWT(ctx, r, tenantID))
 	case "apikey_required":
-		return check(a.authenticateAPIKey(ctx, r, tenantID))
-	case "both":
+		return check(a.authenticateAPIKey(ctx, r, tenantID, false))
+	case "both_required":
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+			return nil, fmt.Errorf("missing bearer token")
+		}
+		jwtIdentity, err := check(a.authenticateJWT(ctx, r, tenantID))
+		if err != nil {
+			return nil, err
+		}
+		keyIdentity, err := check(a.authenticateAPIKey(ctx, r, tenantID, true))
+		if err != nil {
+			return nil, err
+		}
+		if keyIdentity.UserID != nil && *keyIdentity.UserID != *jwtIdentity.UserID {
+			return nil, fmt.Errorf("API key and token belong to different users")
+		}
+		jwtIdentity.APIKeyID = keyIdentity.APIKeyID
+		jwtIdentity.Method = "both"
+		// The individual grants were independently checked. Expose only
+		// the route's effective required scopes to downstream middleware.
+		jwtIdentity.Scopes = slices.Clone(route.RequiredScopes)
+		return jwtIdentity, nil
+	case "both", "either":
 		// This legacy mode accepts either credential. Scope checks apply
 		// to the selected credential without merging grants.
 		id, jwtErr := check(a.authenticateJWT(ctx, r, tenantID))
 		if jwtErr == nil {
 			return id, nil
 		}
-		id, keyErr := check(a.authenticateAPIKey(ctx, r, tenantID))
+		id, keyErr := check(a.authenticateAPIKey(ctx, r, tenantID, false))
 		if keyErr == nil {
 			return id, nil
 		}
@@ -147,13 +169,14 @@ func (a *Authenticator) authenticateJWT(ctx context.Context, r *http.Request, te
 		Method:      "jwt",
 		TenantID:    tenantID,
 		ClerkUserID: claims.ClerkUserID,
+		UserID:      &user.ID,
 		Scopes:      strings.Fields(claims.Scope),
 	}, nil
 }
 
-func (a *Authenticator) authenticateAPIKey(ctx context.Context, r *http.Request, tenantID uuid.UUID) (*Identity, error) {
+func (a *Authenticator) authenticateAPIKey(ctx context.Context, r *http.Request, tenantID uuid.UUID, explicitHeader bool) (*Identity, error) {
 	keyString := r.Header.Get("X-API-Key")
-	if keyString == "" {
+	if keyString == "" && !explicitHeader {
 		keyString = r.Header.Get("Authorization")
 	}
 	if keyString == "" {
@@ -174,6 +197,7 @@ func (a *Authenticator) authenticateAPIKey(ctx context.Context, r *http.Request,
 		Method:   "apikey",
 		TenantID: tenantID,
 		APIKeyID: &info.ID,
+		UserID:   info.UserID,
 		Scopes:   info.Scopes,
 	}, nil
 }

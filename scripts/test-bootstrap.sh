@@ -22,6 +22,18 @@ wait "$second"
 psql -X -v ON_ERROR_STOP=1 -f scripts/seed.sql
 test "$(psql -XAtc "SELECT count(*) FROM routes r JOIN route_origins p ON p.route_id = r.id WHERE r.cache_bypass_rules = '{}' AND p.origin_id = r.origin_id")" = 4
 
+# Mixed-version rollback must refuse to remove credential modes in use.
+psql -X -v ON_ERROR_STOP=1 -c "UPDATE routes SET auth_mode = 'both_required' WHERE path_pattern = '/api/public/posts*'"
+if "$lab/migrator" down >"$lab/auth-rollback.log" 2>&1; then
+    echo "rollback unexpectedly removed a credential mode in use" >&2
+    exit 1
+fi
+grep -q 'explicit credential modes' "$lab/auth-rollback.log"
+test "$(psql -XAtc "SELECT auth_mode FROM routes WHERE path_pattern = '/api/public/posts*'")" = both_required
+psql -X -v ON_ERROR_STOP=1 -c "UPDATE routes SET auth_mode = 'public' WHERE path_pattern = '/api/public/posts*'"
+"$lab/migrator" down
+"$lab/migrator" up
+
 export DB_NAME=legacy PGDATABASE=legacy
 createdb "$PGDATABASE"
 mkdir "$lab/legacy"

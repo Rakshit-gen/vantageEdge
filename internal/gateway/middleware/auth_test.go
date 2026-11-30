@@ -18,6 +18,7 @@ import (
 	"github.com/vantageedge/backend/internal/auth/apikey"
 	authjwt "github.com/vantageedge/backend/internal/auth/jwt"
 	"github.com/vantageedge/backend/internal/models"
+	"github.com/vantageedge/backend/internal/repository"
 )
 
 // fakeUsers is a minimal repository.UserRepository stub: only GetByClerkID
@@ -129,4 +130,58 @@ func TestAuthenticateJWT_RejectsTokenForDifferentTenant(t *testing.T) {
 		t.Fatal("suspended user authenticated")
 	}
 
+}
+
+type routeKeyRepository struct {
+	repository.APIKeyRepository
+	key *models.APIKey
+}
+
+func (r routeKeyRepository) GetByHash(context.Context, string) (*models.APIKey, error) {
+	return r.key, nil
+}
+func (routeKeyRepository) UpdateUsageBatch(context.Context, map[uuid.UUID]int64) error { return nil }
+
+func TestCombinedCredentialsRequireIndependentScopesAndMatchingOwner(t *testing.T) {
+	key, jwks := testJWKS(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	jwtValidator, err := authjwt.NewJWTValidator(ctx, jwks, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenantID, userID := uuid.New(), uuid.New()
+	apiKey := &models.APIKey{ID: uuid.New(), TenantID: tenantID, IsActive: true, UserID: &userID,
+		Scopes: models.StringArray{"read"}}
+	users := &fakeUsers{byClerkID: map[string]*models.User{
+		"owner": {ID: userID, TenantID: tenantID, Status: "active"},
+	}}
+	validator := apikey.NewValidator(&repository.Repository{APIKey: routeKeyRepository{key: apiKey}})
+	authenticator := NewAuthenticator(jwtValidator, validator, users)
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	token := signToken(t, key, authjwt.Claims{ClerkUserID: "owner", Scope: "read"})
+	req.Header.Set("Authorization", "Bearer "+token)
+	route := &models.Route{AuthMode: "both_required", RequiredScopes: models.StringArray{"read"}}
+	if _, err := authenticator.Authenticate(ctx, req, route, tenantID); err == nil {
+		t.Fatal("JWT alone was accepted")
+	}
+	req.Header.Set("X-API-Key", "fixture")
+	if identity, err := authenticator.Authenticate(ctx, req, route, tenantID); err != nil || identity.Method != "both" {
+		t.Fatalf("valid pair rejected: %+v, %v", identity, err)
+	}
+	apiKey.Scopes = models.StringArray{"write"}
+	if _, err := authenticator.Authenticate(ctx, req, route, tenantID); !errors.Is(err, ErrScopeDenied) {
+		t.Fatalf("credentials combined grants: %v", err)
+	}
+	route.AuthMode = "either"
+	if identity, err := authenticator.Authenticate(ctx, req, route, tenantID); err != nil || identity.Method != "jwt" {
+		t.Fatalf("valid JWT rejected in either mode: %+v, %v", identity, err)
+	}
+	route.AuthMode = "both_required"
+	apiKey.Scopes = models.StringArray{"read"}
+	other := uuid.New()
+	apiKey.UserID = &other
+	if _, err := authenticator.Authenticate(ctx, req, route, tenantID); err == nil {
+		t.Fatal("accepted a key associated with a different user")
+	}
 }
