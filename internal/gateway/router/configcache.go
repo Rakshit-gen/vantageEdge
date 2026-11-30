@@ -209,9 +209,9 @@ func (c *ConfigCache) Match(ctx context.Context, subdomain, path, method string)
 }
 
 func toTenantConfig(pb *configpb.TenantConfig) (*tenantConfig, error) {
-	tenantID, err := uuid.Parse(pb.TenantId)
-	if err != nil {
-		return nil, fmt.Errorf("control plane returned invalid tenant_id %q: %w", pb.TenantId, err)
+	tenantID, err := uuid.Parse(pb.GetTenantId())
+	if err != nil || tenantID == uuid.Nil {
+		return nil, errors.New("control plane returned invalid tenant ID")
 	}
 
 	cfg := &tenantConfig{
@@ -223,9 +223,12 @@ func toTenantConfig(pb *configpb.TenantConfig) (*tenantConfig, error) {
 	}
 
 	for _, r := range pb.Routes {
-		routeID, err := uuid.Parse(r.Id)
-		if err != nil {
-			continue // defensive: skip a malformed record rather than fail the whole tenant
+		routeID, err := uuid.Parse(r.GetId())
+		if err != nil || routeID == uuid.Nil || r.GetPathPattern() == "" {
+			return nil, errors.New("control plane returned an invalid route")
+		}
+		if _, duplicate := cfg.origins[routeID]; duplicate {
+			return nil, errors.New("control plane returned a duplicate route")
 		}
 
 		cfg.routes = append(cfg.routes, &models.Route{
@@ -253,9 +256,9 @@ func toTenantConfig(pb *configpb.TenantConfig) (*tenantConfig, error) {
 
 		origins := make([]*models.Origin, 0, len(r.Origins))
 		for _, o := range r.Origins {
-			originID, err := uuid.Parse(o.Id)
-			if err != nil {
-				continue
+			originID, err := uuid.Parse(o.GetId())
+			if err != nil || originID == uuid.Nil {
+				return nil, errors.New("control plane returned an invalid origin")
 			}
 			origins = append(origins, &models.Origin{
 				ID:                  originID,

@@ -319,3 +319,17 @@ func TestConfigCacheDiscardsFetchOverlappingInvalidation(t *testing.T) {
 		t.Fatal("invalidated result was published")
 	}
 }
+
+func TestMalformedConfigCannotRemoveHigherPriorityRoute(t *testing.T) {
+	_, err := toTenantConfig(&configpb.TenantConfig{
+		TenantId: uuid.NewString(),
+		Status:   "active",
+		Routes: []*configpb.RouteConfig{
+			{Id: "broken", PathPattern: "/private", Priority: 10, AuthMode: "jwt_required"},
+			{Id: uuid.NewString(), PathPattern: "/*", Priority: 0, AuthMode: "public"},
+		},
+	})
+	if err == nil {
+		t.Fatal("malformed configuration accepted")
+	}
+}
