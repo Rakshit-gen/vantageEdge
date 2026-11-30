@@ -17,3 +17,9 @@ API-key usage is batched with one writer per validator and up to 1,024 pending d
 For qualification incidents preserve timestamps, replica identity, artifact SHA, deployment settings, offered load and error reports. Use disposable targets for fault injection. Restore and failover timings remain unverified.
 
 Request analytics drops on queue saturation or batch write failure. Inspect `vantageedge_gateway_request_logs_dropped_total`. The gateway stages up to 1,024 entries and writes at most 128 per batch.
+
+## Gateway credential freshness
+
+Each gateway keeps up to 4,096 positive API-key lookups and 4,096 positive user membership lookups. Entries expire five seconds from the start of the database read. A hit does not extend the deadline. An API key's own expiration is checked on every use, and JWT signature, claims and expiry validation still run on every JWT request.
+
+When gateways read from the PostgreSQL primary, newly authorized requests can continue to use a cached positive grant for up to five seconds after its revocation commits. After expiration the gateway rereads PostgreSQL and returns an authentication dependency error if the lookup fails. The window applies to credential lookups. Tenant configuration propagation and requests or streams already authorized have separate lifecycles. The control plane continues to use uncached credential validation.

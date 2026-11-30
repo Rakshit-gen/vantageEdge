@@ -2,11 +2,15 @@ package apikey
 
 import (
 	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
 	"fmt"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/vantageedge/backend/internal/auth"
 	"github.com/vantageedge/backend/internal/models"
 	"github.com/vantageedge/backend/internal/repository"
 )
@@ -138,5 +142,52 @@ func TestUsageBatchAggregatesAndCapsPendingKeys(t *testing.T) {
 	batch := <-repo.batches
 	if len(batch) != maxPendingUsageKeys || batch[first] != 20 || validator.DroppedUsage() != 1 {
 		t.Fatalf("batch size=%d, first=%d, dropped=%d", len(batch), batch[first], validator.DroppedUsage())
+	}
+}
+
+type revocableKeyRepo struct {
+	fakeAPIKeyRepo
+	reads   int
+	revoked bool
+}
+
+func (r *revocableKeyRepo) GetByHash(ctx context.Context, hash string) (*models.APIKey, error) {
+	r.reads++
+	if r.revoked {
+		return nil, sql.ErrNoRows
+	}
+	return r.fakeAPIKeyRepo.GetByHash(ctx, hash)
+}
+
+func TestGatewayKeyCacheBoundsRevocationAndPreservesExpiry(t *testing.T) {
+	const raw = "ve_live_test"
+	sum := sha256.Sum256([]byte(raw))
+	hash := hex.EncodeToString(sum[:])
+	repo := &revocableKeyRepo{fakeAPIKeyRepo: fakeAPIKeyRepo{key: &models.APIKey{
+		ID: uuid.New(), TenantID: uuid.New(), IsActive: true, Scopes: []string{"read"},
+	}}}
+	validator := NewCachedValidator(&repository.Repository{APIKey: repo})
+	ctx := context.Background()
+	identity, err := validator.ValidateKey(ctx, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity.Scopes[0] = "write"
+	repo.revoked = true
+	cached, err := validator.ValidateKey(ctx, raw)
+	if err != nil || repo.reads != 1 || cached.Scopes[0] != "read" {
+		t.Fatalf("warm lookup got %v, %v, reads=%d", cached, err, repo.reads)
+	}
+	// Advance the cache lookup to the revocation boundary without sleeping.
+	if _, hit := validator.cache.Get(hash, time.Now().Add(auth.CredentialFreshness)); hit {
+		t.Fatal("revoked key remained cached beyond the freshness deadline")
+	}
+	if _, err := validator.ValidateKey(ctx, raw); err == nil || repo.reads != 2 {
+		t.Fatalf("revoked key got err=%v, reads=%d", err, repo.reads)
+	}
+	expired := time.Now().Add(-time.Second)
+	validator.cache.Store(hash, models.APIKey{IsActive: true, ExpiresAt: &expired}, time.Now())
+	if _, err := validator.ValidateKey(ctx, raw); err == nil || repo.reads != 2 {
+		t.Fatalf("expired cached key got err=%v, reads=%d", err, repo.reads)
 	}
 }

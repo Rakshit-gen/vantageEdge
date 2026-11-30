@@ -106,8 +106,8 @@ func main() {
 	if err != nil {
 		log.Fatal().Err(err).Msg("Failed to initialize JWT validator from Clerk JWKS")
 	}
-	apiKeyValidator := apikey.NewValidator(repos)
-	authenticator := middleware.NewAuthenticator(jwtValidator, apiKeyValidator, repos.User)
+	apiKeyValidator := apikey.NewCachedValidator(repos)
+	authenticator := middleware.NewCachedAuthenticator(jwtValidator, apiKeyValidator, repos.User)
 
 	var limiter ratelimit.Limiter
 	var respCache *middleware.ResponseCache

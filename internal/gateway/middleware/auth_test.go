@@ -15,6 +15,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+	"github.com/vantageedge/backend/internal/auth"
 	"github.com/vantageedge/backend/internal/auth/apikey"
 	authjwt "github.com/vantageedge/backend/internal/auth/jwt"
 	"github.com/vantageedge/backend/internal/models"
@@ -129,6 +130,25 @@ func TestAuthenticateJWT_RejectsTokenForDifferentTenant(t *testing.T) {
 	if _, err := a.Authenticate(context.Background(), req, route, ownTenant); err == nil {
 		t.Fatal("suspended user authenticated")
 	}
+
+	t.Run("cached membership", func(t *testing.T) {
+		users.byClerkID["user_123"].Status = "active"
+		cached := NewCachedAuthenticator(validator, apikey.NewValidator(nil), users)
+		if _, err := cached.Authenticate(ctx, req, route, ownTenant); err != nil {
+			t.Fatalf("initial authentication failed: %v", err)
+		}
+		users.byClerkID["user_123"].Status = "suspended"
+		if _, err := cached.Authenticate(ctx, req, route, ownTenant); err != nil {
+			t.Fatalf("warm membership lookup failed: %v", err)
+		}
+		if _, err := cached.Authenticate(ctx, req, route, otherTenant); err == nil {
+			t.Fatal("warm membership bypassed tenant isolation")
+		}
+		cached.memberships.Get("user_123", time.Now().Add(auth.CredentialFreshness))
+		if _, err := cached.Authenticate(ctx, req, route, ownTenant); err == nil {
+			t.Fatal("expired membership authorized a suspended user")
+		}
+	})
 
 }
 

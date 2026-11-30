@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,11 +15,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/vantageedge/backend/internal/auth"
+	"github.com/vantageedge/backend/internal/models"
 	"github.com/vantageedge/backend/internal/repository"
 )
 
 type Validator struct {
 	repos          *repository.Repository
+	cache          *auth.CredentialCache[models.APIKey]
 	usageMu        sync.Mutex
 	pendingUsage   map[uuid.UUID]int64
 	usageScheduled bool
@@ -27,6 +30,13 @@ type Validator struct {
 
 func NewValidator(repos *repository.Repository) *Validator {
 	return &Validator{repos: repos, pendingUsage: make(map[uuid.UUID]int64)}
+}
+
+// NewCachedValidator enables short-lived positive lookups for the data plane.
+func NewCachedValidator(repos *repository.Repository) *Validator {
+	v := NewValidator(repos)
+	v.cache = auth.NewCredentialCache[models.APIKey]()
+	return v
 }
 
 // ValidateKey validates an API key and returns the associated tenant and user IDs
@@ -43,13 +53,20 @@ func (v *Validator) ValidateKey(ctx context.Context, keyString string) (*KeyInfo
 	hash := sha256.Sum256([]byte(keyString))
 	keyHash := hex.EncodeToString(hash[:])
 
-	// Look up the key in database
-	apiKey, err := v.repos.APIKey.GetByHash(ctx, keyHash)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("invalid api key")
+	checkedAt := time.Now()
+	apiKey, hit := v.cache.Get(keyHash, checkedAt)
+	if !hit {
+		row, err := v.repos.APIKey.GetByHash(ctx, keyHash)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, fmt.Errorf("invalid api key")
+			}
+			return nil, fmt.Errorf("%w: %w", auth.ErrUnavailable, err)
 		}
-		return nil, fmt.Errorf("%w: %w", auth.ErrUnavailable, err)
+		if v.cache != nil && time.Since(checkedAt) >= auth.CredentialFreshness {
+			return nil, auth.ErrUnavailable
+		}
+		apiKey = models.APIKey{ID: row.ID, TenantID: row.TenantID, UserID: row.UserID, Scopes: row.Scopes, IsActive: row.IsActive, ExpiresAt: row.ExpiresAt}
 	}
 
 	if !apiKey.IsActive {
@@ -57,18 +74,41 @@ func (v *Validator) ValidateKey(ctx context.Context, keyString string) (*KeyInfo
 	}
 
 	// Check expiration
-	if apiKey.ExpiresAt != nil && apiKey.ExpiresAt.Before(time.Now()) {
+	if apiKey.ExpiresAt != nil && !time.Now().Before(*apiKey.ExpiresAt) {
 		return nil, fmt.Errorf("api key is expired")
 	}
 
+	if !hit && cacheableScopes(apiKey.Scopes) {
+		v.cache.Store(keyHash, apiKey, checkedAt)
+	}
 	v.trackUsage(apiKey.ID)
+	userID := apiKey.UserID
+	if userID != nil {
+		id := *userID
+		userID = &id
+	}
 
 	return &KeyInfo{
 		ID:       apiKey.ID,
 		TenantID: apiKey.TenantID,
-		UserID:   apiKey.UserID,
-		Scopes:   apiKey.Scopes,
+		UserID:   userID,
+		Scopes:   slices.Clone(apiKey.Scopes),
 	}, nil
+}
+
+// Oversized scope sets can still authenticate through PostgreSQL.
+func cacheableScopes(scopes []string) bool {
+	if len(scopes) > 64 {
+		return false
+	}
+	bytes := 0
+	for _, scope := range scopes {
+		if len(scope) > 4096-bytes {
+			return false
+		}
+		bytes += len(scope)
+	}
+	return true
 }
 
 const maxPendingUsageKeys = 1024

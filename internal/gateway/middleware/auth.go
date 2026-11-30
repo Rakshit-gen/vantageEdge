@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/vantageedge/backend/internal/auth"
@@ -57,10 +58,18 @@ type Authenticator struct {
 	jwtValidator *authjwt.JWTValidator
 	apiKeys      *apikey.Validator
 	users        repository.UserRepository
+	memberships  *auth.CredentialCache[models.User]
 }
 
 func NewAuthenticator(jwtValidator *authjwt.JWTValidator, apiKeys *apikey.Validator, users repository.UserRepository) *Authenticator {
 	return &Authenticator{jwtValidator: jwtValidator, apiKeys: apiKeys, users: users}
+}
+
+// NewCachedAuthenticator enables short-lived gateway membership snapshots.
+func NewCachedAuthenticator(jwtValidator *authjwt.JWTValidator, apiKeys *apikey.Validator, users repository.UserRepository) *Authenticator {
+	a := NewAuthenticator(jwtValidator, apiKeys, users)
+	a.memberships = auth.NewCredentialCache[models.User]()
+	return a
 }
 
 // Authenticate enforces route.AuthMode ("public", "jwt_required",
@@ -151,18 +160,29 @@ func (a *Authenticator) authenticateJWT(ctx context.Context, r *http.Request, te
 	// belongs to the tenant this request was routed to — look the Clerk
 	// user up and reject a mismatch, the same cross-tenant check
 	// authenticateAPIKey already does for API keys.
-	user, err := a.users.GetByClerkID(ctx, claims.ClerkUserID)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("unknown clerk user")
+	checkedAt := time.Now()
+	user, hit := a.memberships.Get(claims.ClerkUserID, checkedAt)
+	if !hit {
+		row, err := a.users.GetByClerkID(ctx, claims.ClerkUserID)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, fmt.Errorf("unknown clerk user")
+			}
+			return nil, fmt.Errorf("%w: %w", auth.ErrUnavailable, err)
 		}
-		return nil, fmt.Errorf("%w: %w", auth.ErrUnavailable, err)
+		if a.memberships != nil && time.Since(checkedAt) >= auth.CredentialFreshness {
+			return nil, auth.ErrUnavailable
+		}
+		user = models.User{ID: row.ID, TenantID: row.TenantID, Status: row.Status}
 	}
 	if user.Status != "active" {
 		return nil, fmt.Errorf("user is inactive")
 	}
 	if user.TenantID != tenantID {
 		return nil, fmt.Errorf("token does not belong to this tenant")
+	}
+	if !hit && len(claims.ClerkUserID) <= 256 {
+		a.memberships.Store(claims.ClerkUserID, user, checkedAt)
 	}
 
 	return &Identity{
