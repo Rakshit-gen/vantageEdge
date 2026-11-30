@@ -28,3 +28,9 @@ Both services need `CONFIG_RPC_CA_FILE`, `CONFIG_RPC_CERT_FILE`, and `CONFIG_RPC
 - `RATE_LIMIT_FAILURE_MODE` accepts `closed`, `open` or `local`. Production defaults to `closed`, and authenticated production routes always close on quota backend failure. In local mode one token bucket caps degraded admission per gateway using `RATE_LIMIT_FALLBACK_RPS` and `RATE_LIMIT_FALLBACK_BURST`. This budget is shared by eligible traffic and multiplies with the replica count.
 
 Production Compose, Kubernetes and Helm packaging, readiness, backup and restore automation, and a supported mixed-version upgrade policy remain open release gates.
+
+## Configuration schema and authorization rollout
+
+Apply migrations 000010 and 000011 during a coordinated control-plane and gateway update. Older SQL readers use `SELECT *` for routes and may reject the new scope column. Older gateways do not enforce the new gRPC scope field. Configure scoped routes only after the full fleet has been updated. Migration 000010 refuses a down migration while scoped routes exist to prevent losing authorization policy.
+
+`required_scopes` accepts up to 32 scope names and requires all names on the selected credential. JWT routes read the verified space-delimited `scope` claim. API keys use their stored grants. Legacy `both` continues to accept either credential independently. Route scope support does not introduce a both-required mode.

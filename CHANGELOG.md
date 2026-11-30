@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Restore GitHub build, race, integration, container and production-program vulnerability checks.
+- Use Go 1.26.11, patched dependencies and pinned nonroot runtime images.
+- Enforce route scopes, active credential owners and administrative roles. Return 503 for unavailable PostgreSQL credential lookups.
+- Read committed, revisioned configuration snapshots and include revisions in cached response identity.
+- Forward upstream trailers, abort incomplete responses and bound application retries.
+- Batch API-key usage increments and expose dropped usage metrics.
+
 - Align route cache bypass defaults with the JSON object model and repair empty legacy origin pools.
 - Serialize and atomically apply migration and ledger changes. Give the migrator sole schema ownership in development Compose.
 - Require workload mTLS on production configuration RPCs. Bound gRPC streams per connection, message size and shutdown.

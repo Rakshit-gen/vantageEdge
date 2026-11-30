@@ -10,8 +10,8 @@ Check TLS validity and trust, the configured server DNS name, client URI SAN all
 
 ## Dependency and traffic failures
 
-Check gateway status, error and duration series before restarting services. During Redis failure, inspect `vantageedge_gateway_quota_degraded_total`. The default production policy returns 503 for rate-limited traffic when quota checks fail. An explicitly configured public-route exception may admit traffic under degraded conditions. During PostgreSQL authentication lookup failures a protected route can return 401 for a valid credential. Treat those symptoms as potentially dependency-related and verify the dependencies before making credential or quota changes.
+Check gateway status, error and duration series before restarting services. During Redis failure, inspect `vantageedge_gateway_quota_degraded_total`. The default production policy returns 503 for rate-limited traffic when quota checks fail. An explicitly configured public-route exception may admit traffic under degraded conditions. A PostgreSQL credential lookup failure returns 503. An invalid credential returns 401 and an authenticated principal missing route scopes returns 403. Treat those symptoms as potentially dependency-related and verify the dependencies before making credential or quota changes.
 
-API-key usage writing is best effort with eight in-flight slots per validator. Analytics skips unknown tenants and can drop traffic records under contention. These counters cannot replace durable administrative audit records.
+API-key usage is batched with one writer per validator and up to 1,024 pending distinct keys. Inspect `vantageedge_gateway_api_key_usage_dropped_total` for capacity drops and failed batches. Pending data is ephemeral and may be lost when the process exits. Analytics skips unknown tenants and can drop traffic records under contention. These counters cannot replace durable administrative audit records.
 
 For qualification incidents preserve timestamps, replica identity, artifact SHA, deployment settings, offered load and error reports. Use disposable targets for fault injection. Restore and failover timings remain unverified.
