@@ -8,6 +8,11 @@
 - Read committed, revisioned configuration snapshots and include revisions in cached response identity.
 - Forward upstream trailers, abort incomplete responses and bound application retries.
 - Batch API-key usage increments and expose dropped usage metrics.
+- Enforce production tenant hostnames and trust client forwarding data only from configured proxy CIDRs.
+- Reject ambiguous paths and malformed configuration snapshots.
+- Apply origin freshness and Age when storing and replaying shared cached responses.
+- Honor inactive route creation and retain active-by-default behavior.
+- Configure tag-triggered builds with signed checksums, SPDX SBOMs and provenance.
 
 - Align route cache bypass defaults with the JSON object model and repair empty legacy origin pools.
 - Serialize and atomically apply migration and ledger changes. Give the migrator sole schema ownership in development Compose.

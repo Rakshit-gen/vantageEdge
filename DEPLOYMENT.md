@@ -34,3 +34,9 @@ Production Compose, Kubernetes and Helm packaging, readiness, backup and restore
 Apply migrations 000010 and 000011 during a coordinated control-plane and gateway update. Older SQL readers use `SELECT *` for routes and may reject the new scope column. Older gateways do not enforce the new gRPC scope field. Configure scoped routes only after the full fleet has been updated. Migration 000010 refuses a down migration while scoped routes exist to prevent losing authorization policy.
 
 `required_scopes` accepts up to 32 scope names and requires all names on the selected credential. JWT routes read the verified space-delimited `scope` claim. API keys use their stored grants. Legacy `both` continues to accept either credential independently. Route scope support does not introduce a both-required mode.
+
+## Trusted gateway ingress
+
+Production requires tenant requests to use `<tenant>.<GATEWAY_DOMAIN>`. A supplied `X-Tenant-Subdomain` must agree with the hostname. Configure wildcard DNS and ingress certificates for the tenant namespace. The development hostname and header selectors remain available on development instances.
+
+`GATEWAY_TRUSTED_PROXY_CIDRS` contains space-separated CIDRs. Only include proxy addresses controlled by the operator. Each trusted ingress hop must append its observed peer to `X-Forwarded-For`, and the nearest trusted proxy must overwrite `X-Forwarded-Proto`. Direct clients are identified by their socket address.
