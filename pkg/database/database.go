@@ -19,7 +19,7 @@ type DB struct {
 func New(cfg *config.DatabaseConfig, log *logger.Logger) (*DB, error) {
 	connStr := cfg.ConnectionString()
 
-	db, err := sqlx.Connect("postgres", connStr)
+	db, err := sqlx.Open("postgres", connStr)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to database: %w", err)
 	}
@@ -32,6 +32,7 @@ func New(cfg *config.DatabaseConfig, log *logger.Logger) (*DB, error) {
 	defer cancel()
 
 	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
 		return nil, fmt.Errorf("failed to ping database: %w", err)
 	}
 

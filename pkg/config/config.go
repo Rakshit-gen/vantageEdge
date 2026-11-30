@@ -2,8 +2,10 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/joho/godotenv"
@@ -276,13 +278,21 @@ func (c *Config) Validate() error {
 
 func (c *DatabaseConfig) ConnectionString() string {
 	return fmt.Sprintf(
-		"host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
-		c.Host, c.Port, c.User, c.Password, c.Name, c.SSLMode,
+		"host=%s port=%d user=%s password=%s dbname=%s sslmode=%s connect_timeout=5",
+		quotePostgresOption(c.Host), c.Port, quotePostgresOption(c.User),
+		quotePostgresOption(c.Password), quotePostgresOption(c.Name), quotePostgresOption(c.SSLMode),
 	)
 }
 
+var postgresOptionEscaper = strings.NewReplacer(`\`, `\\`, "'", `\'`)
+
+func quotePostgresOption(value string) string {
+	return "'" + postgresOptionEscaper.Replace(value) + "'"
+}
+
 func (c *RedisConfig) Address() string {
-	return fmt.Sprintf("%s:%d", c.Host, c.Port)
+	host := strings.TrimPrefix(strings.TrimSuffix(c.Host, "]"), "[")
+	return net.JoinHostPort(host, strconv.Itoa(c.Port))
 }
 
 // Helper functions
