@@ -34,6 +34,25 @@ SELECT id, 'Fixture', 'https://example.invalid' FROM tenants;
 INSERT INTO routes (tenant_id, origin_id, name, path_pattern)
 SELECT tenant_id, id, 'Legacy', '/legacy' FROM origins;
 SQL
+# Add a populated policy whose conversion would be ambiguous. A failed
+# upgrade must roll back even the compatible edits before this constraint.
+psql -X -v ON_ERROR_STOP=1 <<'SQL'
+INSERT INTO routes (tenant_id, origin_id, name, path_pattern, cache_bypass_rules)
+SELECT tenant_id, id, 'Unsupported policy', '/unsupported', '[1]'::jsonb FROM origins;
+SQL
+if MIGRATIONS_DIR="$repo/migrations" "$lab/migrator" up >"$lab/rejected.log" 2>&1; then
+    echo "incompatible migration unexpectedly succeeded" >&2
+    exit 1
+fi
+if ! grep -q routes_cache_bypass_rules_object "$lab/rejected.log"; then
+    cat "$lab/rejected.log" >&2
+    exit 1
+fi
+test "$(psql -XAtc "SELECT count(*) FROM schema_migrations WHERE version >= '000009'")" = 0
+test "$(psql -XAtc "SELECT cache_bypass_rules FROM routes WHERE path_pattern = '/legacy'")" = '[]'
+test "$(psql -XAtc "SELECT cache_bypass_rules FROM routes WHERE path_pattern = '/unsupported'")" = '[1]'
+test "$(psql -XAtc "SELECT count(*) FROM route_origins")" = 0
+psql -X -v ON_ERROR_STOP=1 -c "DELETE FROM routes WHERE path_pattern = '/unsupported'"
 MIGRATIONS_DIR="$repo/migrations" "$lab/migrator" up
 "$lab/migrator" up
 test "$(psql -XAtc "SELECT count(*) FROM routes r JOIN route_origins p ON p.route_id = r.id WHERE r.path_pattern = '/legacy' AND r.cache_bypass_rules = '{}' AND p.origin_id = r.origin_id")" = 1
