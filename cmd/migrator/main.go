@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jmoiron/sqlx"
+
 	"github.com/vantageedge/backend/pkg/config"
 	"github.com/vantageedge/backend/pkg/database"
 	"github.com/vantageedge/backend/pkg/logger"
@@ -38,36 +40,49 @@ func main() {
 	}
 	defer db.Close()
 
-	// Create migrations table if it doesn't exist
-	if err := createMigrationsTable(db); err != nil {
-		log.Fatal().Err(err).Msg("Failed to create migrations table")
+	if err := migrate(db, log, command, os.Args[2:]); err != nil {
+		log.Fatal().Err(err).Msg("Migration failed")
 	}
-
-	switch command {
-	case "up":
-		if err := runMigrationsUp(db, log); err != nil {
-			log.Fatal().Err(err).Msg("Failed to run migrations")
-		}
-		log.Info().Msg("Migrations completed successfully")
-	case "down":
-		steps := 1
-		if len(os.Args) > 2 {
-			n, err := strconv.Atoi(os.Args[2])
-			if err != nil || n < 1 {
-				log.Fatal().Str("arg", os.Args[2]).Msg("Usage: migrator down [n] (n must be a positive integer, default 1)")
-			}
-			steps = n
-		}
-		if err := runMigrationsDown(db, log, steps); err != nil {
-			log.Fatal().Err(err).Msg("Failed to roll back migrations")
-		}
-		log.Info().Msg("Rollback completed successfully")
-	default:
-		log.Fatal().Str("command", command).Msg("Unknown command")
-	}
+	log.Info().Msg("Migration completed successfully")
 }
 
-func createMigrationsTable(db *database.DB) error {
+func migrate(db *database.DB, log *logger.Logger, command string, args []string) error {
+	if command != "up" && command != "down" {
+		return fmt.Errorf("unknown migration command %q", command)
+	}
+	steps := 1
+	if command == "down" && len(args) > 0 {
+		n, err := strconv.Atoi(args[0])
+		if err != nil || n < 1 {
+			return fmt.Errorf("usage: migrator down [positive step count]")
+		}
+		steps = n
+	}
+
+	tx, err := db.Beginx()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Serialize schema and ledger changes across concurrent migrator jobs.
+	if _, err := tx.Exec("SELECT pg_advisory_xact_lock(861027340848125724)"); err != nil {
+		return err
+	}
+	if err := createMigrationsTable(tx); err != nil {
+		return err
+	}
+	if command == "up" {
+		err = runMigrationsUp(tx, log)
+	} else {
+		err = runMigrationsDown(tx, log, steps)
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func createMigrationsTable(db *sqlx.Tx) error {
 	query := `
 		CREATE TABLE IF NOT EXISTS schema_migrations (
 			version VARCHAR(255) PRIMARY KEY,
@@ -78,7 +93,7 @@ func createMigrationsTable(db *database.DB) error {
 	return err
 }
 
-func getAppliedMigrations(db *database.DB) (map[string]bool, error) {
+func getAppliedMigrations(db *sqlx.Tx) (map[string]bool, error) {
 	rows, err := db.Query("SELECT version FROM schema_migrations")
 	if err != nil {
 		return nil, err
@@ -113,7 +128,7 @@ func getMigrationFiles(dir string) ([]string, error) {
 	return migrations, nil
 }
 
-func runMigrationsUp(db *database.DB, log *logger.Logger) error {
+func runMigrationsUp(db *sqlx.Tx, log *logger.Logger) error {
 	migrationsDir := "./migrations"
 	if dir := os.Getenv("MIGRATIONS_DIR"); dir != "" {
 		migrationsDir = dir
@@ -126,8 +141,7 @@ func runMigrationsUp(db *database.DB, log *logger.Logger) error {
 	}
 
 	if len(migrationFiles) == 0 {
-		log.Warn().Msg("No migration files found")
-		return nil
+		return fmt.Errorf("no up migrations in %s", migrationsDir)
 	}
 
 	// Get applied migrations
@@ -154,30 +168,17 @@ func runMigrationsUp(db *database.DB, log *logger.Logger) error {
 			return fmt.Errorf("failed to read migration file %s: %w", file, err)
 		}
 
-		// Begin transaction
-		tx, err := db.Begin()
-		if err != nil {
-			return fmt.Errorf("failed to begin transaction: %w", err)
-		}
-
 		// Execute migration
-		if _, err := tx.Exec(string(sql)); err != nil {
-			tx.Rollback()
+		if _, err := db.Exec(string(sql)); err != nil {
 			return fmt.Errorf("failed to execute migration %s: %w", version, err)
 		}
 
 		// Record migration
-		if _, err := tx.Exec("INSERT INTO schema_migrations (version) VALUES ($1)", version); err != nil {
-			tx.Rollback()
+		if _, err := db.Exec("INSERT INTO schema_migrations (version) VALUES ($1)", version); err != nil {
 			return fmt.Errorf("failed to record migration %s: %w", version, err)
 		}
 
-		// Commit transaction
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("failed to commit migration %s: %w", version, err)
-		}
-
-		log.Info().Str("version", version).Msg("Migration applied successfully")
+		log.Info().Str("version", version).Msg("Migration staged")
 	}
 
 	return nil
@@ -189,7 +190,7 @@ func runMigrationsUp(db *database.DB, log *logger.Logger) error {
 // shipping a .down.sql file, so `make migrate-down` silently did nothing —
 // a real hazard if someone ran it expecting an actual rollback (e.g.
 // during a bad deploy) and got no error, just no effect.
-func runMigrationsDown(db *database.DB, log *logger.Logger, steps int) error {
+func runMigrationsDown(db *sqlx.Tx, log *logger.Logger, steps int) error {
 	migrationsDir := "./migrations"
 	if dir := os.Getenv("MIGRATIONS_DIR"); dir != "" {
 		migrationsDir = dir
@@ -228,26 +229,15 @@ func runMigrationsDown(db *database.DB, log *logger.Logger, steps int) error {
 
 		log.Info().Str("version", version).Msg("Rolling back migration")
 
-		tx, err := db.Begin()
-		if err != nil {
-			return fmt.Errorf("failed to begin transaction: %w", err)
-		}
-
-		if _, err := tx.Exec(string(sql)); err != nil {
-			tx.Rollback()
+		if _, err := db.Exec(string(sql)); err != nil {
 			return fmt.Errorf("failed to execute down migration %s: %w", version, err)
 		}
 
-		if _, err := tx.Exec("DELETE FROM schema_migrations WHERE version = $1", version); err != nil {
-			tx.Rollback()
+		if _, err := db.Exec("DELETE FROM schema_migrations WHERE version = $1", version); err != nil {
 			return fmt.Errorf("failed to unrecord migration %s: %w", version, err)
 		}
 
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("failed to commit rollback of %s: %w", version, err)
-		}
-
-		log.Info().Str("version", version).Msg("Migration rolled back successfully")
+		log.Info().Str("version", version).Msg("Rollback staged")
 	}
 
 	return nil

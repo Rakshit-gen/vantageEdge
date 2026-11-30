@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Exercise migrations on a disposable PostgreSQL cluster using a private socket.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+repo="$PWD"
+lab=$(mktemp -d /tmp/vte-bootstrap.XXXXXXXX)
+trap 'pg_ctl -D "$lab/data" -m immediate -w stop >/dev/null 2>&1 || true; rm -rf "$lab"' EXIT
+initdb -D "$lab/data" -U vantageedge -A trust >/dev/null
+pg_ctl -D "$lab/data" -l "$lab/postgres.log" -o "-c listen_addresses='' -k $lab" -w start >/dev/null
+export PGHOST="$lab" PGPORT=5432 PGUSER=vantageedge
+export DB_HOST="$lab" DB_PORT=5432 DB_USER=vantageedge DB_SSLMODE=disable
+go build -o "$lab/migrator" ./cmd/migrator
+
+export DB_NAME=fresh PGDATABASE=fresh
+createdb "$PGDATABASE"
+"$lab/migrator" up &
+first=$!
+"$lab/migrator" up &
+second=$!
+wait "$first"
+wait "$second"
+psql -X -v ON_ERROR_STOP=1 -f scripts/seed.sql
+test "$(psql -XAtc "SELECT count(*) FROM routes r JOIN route_origins p ON p.route_id = r.id WHERE r.cache_bypass_rules = '{}' AND p.origin_id = r.origin_id")" = 4
+
+export DB_NAME=legacy PGDATABASE=legacy
+createdb "$PGDATABASE"
+mkdir "$lab/legacy"
+cp migrations/00000[1-8]*.up.sql "$lab/legacy/"
+MIGRATIONS_DIR="$lab/legacy" "$lab/migrator" up
+psql -X -v ON_ERROR_STOP=1 <<'SQL'
+INSERT INTO tenants (name, subdomain, clerk_org_id) VALUES ('Upgrade', 'upgrade', 'org_upgrade');
+INSERT INTO origins (tenant_id, name, url)
+SELECT id, 'Fixture', 'https://example.invalid' FROM tenants;
+INSERT INTO routes (tenant_id, origin_id, name, path_pattern)
+SELECT tenant_id, id, 'Legacy', '/legacy' FROM origins;
+SQL
+MIGRATIONS_DIR="$repo/migrations" "$lab/migrator" up
+"$lab/migrator" up
+test "$(psql -XAtc "SELECT count(*) FROM routes r JOIN route_origins p ON p.route_id = r.id WHERE r.path_pattern = '/legacy' AND r.cache_bypass_rules = '{}' AND p.origin_id = r.origin_id")" = 1
+psql -X -v ON_ERROR_STOP=1 <<'SQL'
+DO $$
+BEGIN
+    UPDATE routes SET cache_bypass_rules = '[1]'::jsonb;
+    RAISE EXCEPTION 'non-object policy was accepted';
+EXCEPTION WHEN check_violation THEN
+    IF NOT EXISTS (SELECT 1 FROM routes WHERE cache_bypass_rules = '{}'::jsonb) THEN
+        RAISE EXCEPTION 'valid configuration was not preserved';
+    END IF;
+END $$;
+SQL

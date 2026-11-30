@@ -1,6 +1,8 @@
 -- Seed script for VantageEdge demo data
 -- Run this after migrations to create demo tenant and configuration
 
+BEGIN;
+
 -- Insert demo tenant
 INSERT INTO tenants (id, name, subdomain, clerk_org_id, status, settings)
 VALUES 
@@ -225,3 +227,5 @@ BEGIN
     RAISE NOTICE '  - Protected: https://demo.vantageedge.dev/api/users/1';
     RAISE NOTICE '  - Admin: https://demo.vantageedge.dev/api/admin/users';
 END $$;
+
+COMMIT;
