@@ -153,6 +153,10 @@ func main() {
 		rpcCredentials = insecure.NewCredentials()
 	}
 
+	checks := []func(context.Context) error{db.HealthCheck}
+	if production {
+		checks = append(checks, redisClient.Ping)
+	}
 	var configCache *router.ConfigCache
 	if addr := cfg.Gateway.ControlPlaneGRPCAddr; addr != "" {
 		configClient, err := configclient.NewClientWithCredentials(addr, log, rpcCredentials)
@@ -160,6 +164,7 @@ func main() {
 			log.Fatal().Err(err).Msg("Failed to create control plane config client")
 		}
 		defer configClient.Close()
+		checks = append(checks, configClient.HealthCheck)
 		configCache = router.NewConfigCache(router.NewGRPCSource(configClient), 5*time.Second)
 		go configClient.WatchInvalidations(rootCtx, configCache.Invalidate)
 		log.Info().Str("addr", addr).Msg("Config source: control plane gRPC")
@@ -180,12 +185,22 @@ func main() {
 	}, log)
 
 	addr := fmt.Sprintf("%s:%d", cfg.Gateway.Host, cfg.Gateway.Port)
+	ready := observability.Readiness(rootCtx, checks...)
+	withReadiness := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.EscapedPath() == "/ready" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			ready(w, r)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	})
+
 	server := &http.Server{
-		Addr:         addr,
-		Handler:      handler,
-		ReadTimeout:  30 * time.Second,
-		WriteTimeout: 30 * time.Second,
-		IdleTimeout:  120 * time.Second,
+		Addr:              addr,
+		Handler:           withReadiness,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	metricsAddr := fmt.Sprintf(":%d", cfg.Observability.MetricsPort)

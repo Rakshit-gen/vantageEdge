@@ -108,6 +108,8 @@ func main() {
 		w.Write([]byte("OK"))
 	})
 
+	r.Get("/ready", observability.Readiness(rootCtx, db.HealthCheck))
+
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Use(cpmiddleware.LimitBody)
 		r.Use(cpmiddleware.RequireAuth(jwtValidator, svc.Auth, repos.Tenant, log))

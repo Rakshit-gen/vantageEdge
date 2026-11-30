@@ -11,8 +11,10 @@ import (
 	"github.com/vantageedge/backend/api/proto/configpb"
 	"github.com/vantageedge/backend/pkg/logger"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 )
 
 type Client struct {
@@ -48,6 +50,15 @@ func (c *Client) Close() error {
 // GetTenantConfig fetches one tenant's full serving config by subdomain.
 func (c *Client) GetTenantConfig(ctx context.Context, subdomain string) (*configpb.TenantConfig, error) {
 	return c.api.GetTenantConfig(ctx, &configpb.GetTenantConfigRequest{Subdomain: subdomain})
+}
+
+// HealthCheck confirms the authenticated config RPC can reach its datastore.
+func (c *Client) HealthCheck(ctx context.Context) error {
+	_, err := c.GetTenantConfig(ctx, "_internal-readiness")
+	if status.Code(err) == codes.NotFound {
+		return nil
+	}
+	return err
 }
 
 // WatchInvalidations subscribes to the control plane's config-change
