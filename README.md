@@ -472,11 +472,3 @@ done
 ## License
 
 MIT License - See LICENSE file for details
-
-## Support
-
-For issues and questions:
-- GitHub Issues: [Create an issue]
-- Documentation: [Wiki]
-- Email: support@vantageedge.dev
-# vantageEdge
