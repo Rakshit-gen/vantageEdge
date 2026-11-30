@@ -27,6 +27,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/vantageedge/backend/internal/auth"
+	"github.com/vantageedge/backend/internal/gateway/ingress"
 	"github.com/vantageedge/backend/internal/gateway/middleware"
 	"github.com/vantageedge/backend/internal/gateway/proxy"
 	"github.com/vantageedge/backend/internal/loadbalancer"
@@ -52,6 +53,7 @@ type Gateway struct {
 	repos  *repository.Repository
 	logger *logger.Logger
 
+	ingressPolicy *ingress.Policy
 	configCache   *ConfigCache
 	authenticator *middleware.Authenticator
 	limiter       ratelimit.Limiter
@@ -75,6 +77,7 @@ type Gateway struct {
 // Deps bundles everything the gateway needs beyond config/repos/logger, so
 // New's signature stays manageable as the pipeline grows.
 type Deps struct {
+	Ingress       *ingress.Policy
 	ConfigCache   *ConfigCache
 	Authenticator *middleware.Authenticator
 	Limiter       ratelimit.Limiter
@@ -89,6 +92,7 @@ func New(cfg *config.Config, repos *repository.Repository, deps Deps, log *logge
 		config:        cfg,
 		repos:         repos,
 		logger:        log,
+		ingressPolicy: deps.Ingress,
 		configCache:   deps.ConfigCache,
 		authenticator: deps.Authenticator,
 		limiter:       deps.Limiter,
@@ -150,7 +154,14 @@ func (g *Gateway) handleRequest(w http.ResponseWriter, r *http.Request) {
 	defer span.End()
 	r = r.WithContext(ctx)
 
-	subdomain, err := resolveSubdomain(r)
+	var subdomain string
+	var err error
+	if g.ingressPolicy != nil {
+		subdomain, err = g.ingressPolicy.Tenant(r)
+		r = g.ingressPolicy.WithIdentity(r)
+	} else {
+		subdomain, err = resolveSubdomain(r)
+	}
 	if err != nil {
 		g.logger.Warn().Err(err).Str("host", r.Host).Msg("Failed to resolve tenant")
 		http.Error(w, "Unknown tenant", http.StatusNotFound)
@@ -581,8 +592,5 @@ func (g *Gateway) logRequest(tenantID uuid.UUID, routeID *uuid.UUID, r *http.Req
 const maxCacheableBodyBytes = 2 << 20 // 2MB
 
 func clientIP(r *http.Request) string {
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return host
-	}
-	return r.RemoteAddr
+	return ingress.FromRequest(r).IP
 }

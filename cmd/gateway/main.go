@@ -16,6 +16,7 @@ import (
 	"github.com/vantageedge/backend/internal/configtls"
 	"github.com/vantageedge/backend/internal/egress"
 	"github.com/vantageedge/backend/internal/gateway/configclient"
+	"github.com/vantageedge/backend/internal/gateway/ingress"
 	"github.com/vantageedge/backend/internal/gateway/middleware"
 	"github.com/vantageedge/backend/internal/gateway/proxy"
 	"github.com/vantageedge/backend/internal/gateway/router"
@@ -53,8 +54,13 @@ func main() {
 		log.Fatal().Msg("CONTROL_PLANE_GRPC_ADDR is required with configuration RPC TLS")
 	}
 
+	var ingressPolicy *ingress.Policy
 	var upstreamPolicy *egress.Policy
 	if production {
+		ingressPolicy, err = ingress.New(cfg.Gateway.Domain, os.Getenv("GATEWAY_TRUSTED_PROXY_CIDRS"))
+		if err != nil {
+			log.Fatal().Err(err).Msg("Invalid ingress policy")
+		}
 		upstreamPolicy, err = egress.New(os.Getenv("UPSTREAM_PRIVATE_CIDRS"), os.Getenv("UPSTREAM_EXTRA_PORTS"))
 		if err != nil {
 			log.Fatal().Err(err).Msg("Invalid upstream egress policy")
@@ -150,6 +156,7 @@ func main() {
 	}
 
 	handler := router.New(cfg, repos, router.Deps{
+		Ingress:       ingressPolicy,
 		ConfigCache:   configCache,
 		Authenticator: authenticator,
 		Limiter:       limiter,

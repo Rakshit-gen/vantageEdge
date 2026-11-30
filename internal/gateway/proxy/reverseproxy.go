@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/vantageedge/backend/internal/egress"
+	"github.com/vantageedge/backend/internal/gateway/ingress"
 	"github.com/vantageedge/backend/internal/models"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
@@ -128,32 +129,7 @@ func (rp *ReverseProxy) ProxyRequest(
 	// Remove hop-by-hop headers
 	removeHopByHop(proxyReq.Header)
 
-	// Add forwarding headers. Append to (rather than overwrite) any
-	// existing X-Forwarded-For so a chain of proxies is preserved, and
-	// strip the port from RemoteAddr since X-Forwarded-For is
-	// conventionally just the client IP.
-	clientIP := req.RemoteAddr
-	if host, _, err := net.SplitHostPort(req.RemoteAddr); err == nil {
-		clientIP = host
-	}
-	if existing := req.Header.Get("X-Forwarded-For"); existing != "" {
-		proxyReq.Header.Set("X-Forwarded-For", existing+", "+clientIP)
-	} else {
-		proxyReq.Header.Set("X-Forwarded-For", clientIP)
-	}
-	// X-Forwarded-Proto is the request scheme (http/https), not the HTTP
-	// version. Trust an inbound value first (the TLS-terminating load
-	// balancer in front of the gateway sets it), then fall back to whether
-	// this hop itself is TLS.
-	proto := req.Header.Get("X-Forwarded-Proto")
-	if proto == "" {
-		proto = "http"
-		if req.TLS != nil {
-			proto = "https"
-		}
-	}
-	proxyReq.Header.Set("X-Forwarded-Proto", proto)
-	proxyReq.Header.Set("X-Forwarded-Host", req.Host)
+	ingress.SetForwarding(proxyReq.Header, req)
 
 	// Propagate the gateway's trace context so an OTel-instrumented origin
 	// continues the same distributed trace instead of starting a new one.
