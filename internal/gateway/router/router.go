@@ -54,15 +54,16 @@ type Gateway struct {
 	repos  *repository.Repository
 	logger *logger.Logger
 
-	ingressPolicy *ingress.Policy
-	configCache   *ConfigCache
-	authenticator *middleware.Authenticator
-	limiter       ratelimit.Limiter
-	quotaFallback *tokenbucket.TokenBucket
-	cache         *middleware.ResponseCache
-	proxy         *proxy.ReverseProxy
-	metrics       *observability.Metrics
-	healthChecker *loadbalancer.HealthChecker
+	ingressPolicy   *ingress.Policy
+	shutdownContext context.Context
+	configCache     *ConfigCache
+	authenticator   *middleware.Authenticator
+	limiter         ratelimit.Limiter
+	quotaFallback   *tokenbucket.TokenBucket
+	cache           *middleware.ResponseCache
+	proxy           *proxy.ReverseProxy
+	metrics         *observability.Metrics
+	healthChecker   *loadbalancer.HealthChecker
 
 	logMu        sync.Mutex
 	logQueue     []models.RequestLog
@@ -73,29 +74,31 @@ type Gateway struct {
 // Deps bundles everything the gateway needs beyond config/repos/logger, so
 // New's signature stays manageable as the pipeline grows.
 type Deps struct {
-	Ingress       *ingress.Policy
-	ConfigCache   *ConfigCache
-	Authenticator *middleware.Authenticator
-	Limiter       ratelimit.Limiter
-	Cache         *middleware.ResponseCache
-	Proxy         *proxy.ReverseProxy
-	Metrics       *observability.Metrics
-	HealthChecker *loadbalancer.HealthChecker
+	ShutdownContext context.Context
+	Ingress         *ingress.Policy
+	ConfigCache     *ConfigCache
+	Authenticator   *middleware.Authenticator
+	Limiter         ratelimit.Limiter
+	Cache           *middleware.ResponseCache
+	Proxy           *proxy.ReverseProxy
+	Metrics         *observability.Metrics
+	HealthChecker   *loadbalancer.HealthChecker
 }
 
 func New(cfg *config.Config, repos *repository.Repository, deps Deps, log *logger.Logger) http.Handler {
 	g := &Gateway{
-		config:        cfg,
-		repos:         repos,
-		logger:        log,
-		ingressPolicy: deps.Ingress,
-		configCache:   deps.ConfigCache,
-		authenticator: deps.Authenticator,
-		limiter:       deps.Limiter,
-		cache:         deps.Cache,
-		proxy:         deps.Proxy,
-		metrics:       deps.Metrics,
-		healthChecker: deps.HealthChecker,
+		config:          cfg,
+		repos:           repos,
+		logger:          log,
+		ingressPolicy:   deps.Ingress,
+		shutdownContext: deps.ShutdownContext,
+		configCache:     deps.ConfigCache,
+		authenticator:   deps.Authenticator,
+		limiter:         deps.Limiter,
+		cache:           deps.Cache,
+		proxy:           deps.Proxy,
+		metrics:         deps.Metrics,
+		healthChecker:   deps.HealthChecker,
 	}
 
 	if g.metrics != nil {
@@ -229,7 +232,7 @@ func (g *Gateway) handleRequest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	cacheable := route.CacheEnabled && g.cache != nil && cacheableRequest(r, identity.Method)
+	cacheable := route.CacheEnabled && g.cache != nil && !proxy.IsWebSocket(r) && !proxy.RequestsEventStream(r) && cacheableRequest(r, identity.Method)
 	var cacheKey string
 	if cacheable {
 		cacheKey = middleware.BuildCacheKey(tenantID.String(), route.ID.String(), fmt.Sprintf("%d:%s", route.ConfigRevision, r.Host),
@@ -332,6 +335,40 @@ func (g *Gateway) proxyToOrigin(w http.ResponseWriter, r *http.Request, route *m
 	var rewrite *proxy.PathRewrite
 	if route.CompiledPathRewrite != nil {
 		rewrite = &proxy.PathRewrite{Pattern: route.CompiledPathRewrite, Target: *route.PathRewriteTarget}
+	}
+
+	if proxy.IsWebSocket(r) || proxy.RequestsEventStream(r) {
+		origin, err := loadbalancer.Select(route.LoadBalancing, route.ID, clientIP(r), pool)
+		if err != nil {
+			http.Error(w, "No origin available", http.StatusBadGateway)
+			return http.StatusBadGateway
+		}
+		streamCtx, cancel := context.WithTimeout(r.Context(), time.Hour)
+		defer cancel()
+		if g.shutdownContext != nil {
+			stop := context.AfterFunc(g.shutdownContext, cancel)
+			defer stop()
+		}
+		if !proxy.IsWebSocket(r) {
+			controller := http.NewResponseController(w)
+			deadline, _ := streamCtx.Deadline()
+			if controller.SetWriteDeadline(deadline) == nil {
+				done := make(chan struct{})
+				stop := context.AfterFunc(streamCtx, func() {
+					defer close(done)
+					_ = controller.SetWriteDeadline(time.Now())
+				})
+				defer func() {
+					if !stop() {
+						<-done
+					}
+					_ = controller.SetWriteDeadline(time.Time{})
+				}()
+			}
+		}
+		loadbalancer.AddConn(origin.ID)
+		defer loadbalancer.DoneConn(origin.ID)
+		return g.proxy.ServeStream(w, r.WithContext(streamCtx), origin, rewrite)
 	}
 
 	var lastErr error

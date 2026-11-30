@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"io"
+	"mime"
 	"net"
 	"net/http"
+	"net/http/httputil"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -49,6 +52,8 @@ func NewReverseProxyWithPolicy(maxTimeout time.Duration, policy *egress.Policy) 
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          200,
 		MaxIdleConnsPerHost:   100,
+		MaxConnsPerHost:       128,
+		ResponseHeaderTimeout: 30 * time.Second,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
@@ -94,35 +99,11 @@ func (rp *ReverseProxy) ProxyRequest(
 	// Clone the request
 	proxyReq := req.Clone(ctx)
 
-	parsedURL, err := url.Parse(origin.URL)
+	parsedURL, err := outboundURL(req, origin, pathRewrite)
 	if err != nil {
 		cancel()
 		return nil, cancel, err
 	}
-	requestPath := req.URL.EscapedPath()
-	if pathRewrite != nil {
-		requestPath = pathRewrite.Pattern.ReplaceAllString(requestPath, pathRewrite.Target)
-		interpreted, err := url.PathUnescape(requestPath)
-		candidate := &http.Request{URL: &url.URL{Path: interpreted, RawPath: requestPath}}
-		if err != nil || candidate.URL.EscapedPath() != requestPath || !ingress.ValidatePath(candidate) {
-			cancel()
-			return nil, cancel, errors.New("path rewrite produced an invalid upstream path")
-		}
-	}
-	basePath := strings.TrimRight(parsedURL.EscapedPath(), "/")
-	escapedPath := basePath + "/" + strings.TrimPrefix(requestPath, "/")
-	path, err := url.PathUnescape(escapedPath)
-	if err != nil {
-		cancel()
-		return nil, cancel, err
-	}
-	parsedURL.Path = path
-	parsedURL.RawPath = escapedPath
-	if parsedURL.RawQuery != "" && req.URL.RawQuery != "" {
-		parsedURL.RawQuery += "&"
-	}
-	parsedURL.RawQuery += req.URL.RawQuery
-	parsedURL.ForceQuery = parsedURL.ForceQuery || req.URL.ForceQuery
 	proxyReq.URL = parsedURL
 	proxyReq.RequestURI = ""
 
@@ -151,6 +132,105 @@ func (rp *ReverseProxy) ProxyRequest(
 	}
 
 	return resp, cancel, nil
+}
+
+func outboundURL(req *http.Request, origin *models.Origin, pathRewrite *PathRewrite) (*url.URL, error) {
+	parsedURL, err := url.Parse(origin.URL)
+	if err != nil {
+		return nil, err
+	}
+	requestPath := req.URL.EscapedPath()
+	if pathRewrite != nil {
+		requestPath = pathRewrite.Pattern.ReplaceAllString(requestPath, pathRewrite.Target)
+		interpreted, err := url.PathUnescape(requestPath)
+		candidate := &http.Request{URL: &url.URL{Path: interpreted, RawPath: requestPath}}
+		if err != nil || candidate.URL.EscapedPath() != requestPath || !ingress.ValidatePath(candidate) {
+			return nil, errors.New("path rewrite produced an invalid upstream path")
+		}
+	}
+	basePath := strings.TrimRight(parsedURL.EscapedPath(), "/")
+	escapedPath := basePath + "/" + strings.TrimPrefix(requestPath, "/")
+	path, err := url.PathUnescape(escapedPath)
+	if err != nil {
+		return nil, err
+	}
+	parsedURL.Path = path
+	parsedURL.RawPath = escapedPath
+	if parsedURL.RawQuery != "" && req.URL.RawQuery != "" {
+		parsedURL.RawQuery += "&"
+	}
+	parsedURL.RawQuery += req.URL.RawQuery
+	parsedURL.ForceQuery = parsedURL.ForceQuery || req.URL.ForceQuery
+	return parsedURL, nil
+}
+
+func IsWebSocket(req *http.Request) bool {
+	return req.ProtoMajor == 1 && req.Method == http.MethodGet &&
+		httpguts.HeaderValuesContainsToken(req.Header.Values("Connection"), "upgrade") &&
+		strings.EqualFold(req.Header.Get("Upgrade"), "websocket")
+}
+
+func RequestsEventStream(req *http.Request) bool {
+	if req.Method != http.MethodGet {
+		return false
+	}
+	for _, value := range req.Header.Values("Accept") {
+		for _, item := range strings.Split(value, ",") {
+			mediaType, params, err := mime.ParseMediaType(strings.TrimSpace(item))
+			if err == nil && mediaType == "text/event-stream" {
+				q, specified := params["q"]
+				if !specified {
+					return true
+				}
+				weight, err := strconv.ParseFloat(q, 64)
+				if err == nil && weight > 0 && weight <= 1 {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// ServeStream uses the same egress and target policy as ordinary requests.
+func (rp *ReverseProxy) ServeStream(w http.ResponseWriter, req *http.Request, origin *models.Origin, rewrite *PathRewrite) int {
+	websocket := IsWebSocket(req)
+	if !websocket {
+		req = req.Clone(req.Context())
+		req.Header.Del("Upgrade")
+	}
+
+	target, err := outboundURL(req, origin, rewrite)
+	if err != nil {
+		http.Error(w, "Invalid upstream target", http.StatusBadGateway)
+		return http.StatusBadGateway
+	}
+	statusCode := http.StatusBadGateway
+	proxy := httputil.ReverseProxy{
+		Transport: rp.client.Transport,
+		Rewrite: func(request *httputil.ProxyRequest) {
+			request.Out.URL = target
+			request.Out.Host = target.Host
+			ingress.SetForwarding(request.Out.Header, request.In)
+			otel.GetTextMapPropagator().Inject(request.In.Context(), propagation.HeaderCarrier(request.Out.Header))
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			if !websocket && resp.StatusCode == http.StatusOK {
+				mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+				if mediaType != "text/event-stream" {
+					return errors.New("origin did not return an event stream")
+				}
+			}
+			statusCode = resp.StatusCode
+			return nil
+		},
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
+			statusCode = http.StatusBadGateway
+			http.Error(w, "Bad gateway", statusCode)
+		},
+	}
+	proxy.ServeHTTP(w, req)
+	return statusCode
 }
 
 // SanitizedResponseHeaders copies response headers suitable for forwarding.

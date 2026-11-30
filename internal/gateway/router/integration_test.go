@@ -14,9 +14,11 @@
 package router
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -27,6 +29,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,6 +51,7 @@ import (
 	"github.com/vantageedge/backend/pkg/config"
 	"github.com/vantageedge/backend/pkg/database"
 	"github.com/vantageedge/backend/pkg/logger"
+	"golang.org/x/net/websocket"
 	"google.golang.org/grpc"
 
 	"github.com/vantageedge/backend/api/proto/configpb"
@@ -83,6 +87,7 @@ func testJWKSServer(t *testing.T) string {
 }
 
 type testHarness struct {
+	drain   context.CancelFunc
 	repos   *repository.Repository
 	gateway http.Handler
 }
@@ -154,18 +159,22 @@ func newTestHarnessWithIngress(t *testing.T, policy *ingress.Policy) *testHarnes
 		LoadBalancer: config.LoadBalancerConfig{HealthCheckInterval: time.Minute},
 	}
 
+	gatewayCtx, drain := context.WithCancel(t.Context())
+	t.Cleanup(drain)
 	deps := Deps{
-		Ingress:       policy,
-		ConfigCache:   configCache,
-		Authenticator: authenticator,
-		Limiter:       ratelimit.NewRedisLimiter(redisClient),
-		Cache:         middleware.NewResponseCache(middleware.NewRedisStore(redisClient)),
-		Proxy:         proxy.NewReverseProxy(5 * time.Second),
-		Metrics:       observability.NewMetrics("test_" + uuid.NewString()[:8]),
-		HealthChecker: loadbalancer.NewHealthChecker(log, time.Minute),
+		ShutdownContext: gatewayCtx,
+		Ingress:         policy,
+		ConfigCache:     configCache,
+		Authenticator:   authenticator,
+		Limiter:         ratelimit.NewRedisLimiter(redisClient),
+		Cache:           middleware.NewResponseCache(middleware.NewRedisStore(redisClient)),
+		Proxy:           proxy.NewReverseProxy(5 * time.Second),
+		Metrics:         observability.NewMetrics("test_" + uuid.NewString()[:8]),
+		HealthChecker:   loadbalancer.NewHealthChecker(log, time.Minute),
 	}
 
 	return &testHarness{
+		drain:   drain,
 		repos:   repos,
 		gateway: New(cfg, repos, deps, log),
 	}
@@ -463,5 +472,131 @@ func TestIntegration_IngressIdentityMatchesQuotaAndForwarding(t *testing.T) {
 	}
 	if got := call("10.0.0.5:1234", "192.0.2.20", "other-tenant").Code; got < 400 || got == http.StatusTooManyRequests {
 		t.Fatalf("conflicting tenant selector reached rate limiting: HTTP %d", got)
+	}
+}
+
+func TestIntegration_WebSocketAuthorizesRelaysAndDrains(t *testing.T) {
+	h := newTestHarness(t)
+	connected := make(chan string, 1)
+	origin := httptest.NewServer(websocket.Handler(func(conn *websocket.Conn) {
+		connected <- conn.Request().RequestURI
+		defer conn.Close()
+		for {
+			var message string
+			if err := websocket.Message.Receive(conn, &message); err != nil {
+				return
+			}
+			if err := websocket.Message.Send(conn, "echo:"+message); err != nil {
+				return
+			}
+		}
+	}))
+	defer origin.Close()
+	pattern, replacement := "^/socket/(.*)$", "/ws/$1"
+	route := &models.Route{Name: "socket", PathPattern: "/socket/*", AuthMode: "apikey_required",
+		Methods: models.StringArray{"GET"}, PathRewritePattern: &pattern, PathRewriteTarget: &replacement}
+	subdomain := h.seedTenantWithRoute(t, route, origin.URL)
+	const secret = "disposable-websocket-fixture"
+	hash := sha256.Sum256([]byte(secret))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := h.repos.APIKey.Create(ctx, &models.APIKey{TenantID: route.TenantID,
+		Name: "fixture", KeyPrefix: "fixture", KeyHash: fmt.Sprintf("%x", hash), IsActive: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gateway := httptest.NewServer(h.gateway)
+	defer gateway.Close()
+	location := "ws" + strings.TrimPrefix(gateway.URL, "http") + "/socket/%E2%98%83?x=a%2Fb"
+	cfg, err := websocket.NewConfig(location, "http://"+subdomain+".test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Header.Set("X-Tenant-Subdomain", subdomain)
+	if conn, err := cfg.DialContext(ctx); err == nil {
+		conn.Close()
+		t.Fatal("unauthorized WebSocket was upgraded")
+	}
+	select {
+	case got := <-connected:
+		t.Fatalf("unauthorized request reached origin: %q", got)
+	default:
+	}
+	cfg.Header.Set("X-API-Key", secret)
+	conn, err := cfg.DialContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := websocket.Message.Send(conn, "hello"); err != nil {
+		t.Fatal(err)
+	}
+	var message string
+	if err := websocket.Message.Receive(conn, &message); err != nil || message != "echo:hello" {
+		t.Fatalf("got %q err=%v", message, err)
+	}
+	if got := <-connected; got != "/ws/%E2%98%83?x=a%2Fb" {
+		t.Fatalf("origin request target = %q", got)
+	}
+	h.drain()
+	if err := websocket.Message.Receive(conn, &message); err == nil {
+		t.Fatal("stream stayed open during shutdown")
+	} else if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+		t.Fatalf("drain did not close connection: %v", err)
+	}
+}
+
+func TestIntegration_RequestedSSEUsesStreamBudgetAndDrains(t *testing.T) {
+	h := newTestHarness(t)
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "data: first\n\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(1200 * time.Millisecond):
+		}
+		_, _ = fmt.Fprint(w, "data: second\n\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer origin.Close()
+	route := &models.Route{Name: "events", PathPattern: "/events", AuthMode: "public",
+		TimeoutSeconds: 1, CacheEnabled: true}
+	subdomain := h.seedTenantWithRoute(t, route, origin.URL)
+	gateway := httptest.NewServer(h.gateway)
+	defer gateway.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, gateway.URL+"/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Tenant-Subdomain", subdomain)
+	req.Header.Set("Accept", "text/event-stream")
+	resp, err := gateway.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected stream, got HTTP %d", resp.StatusCode)
+	}
+	lines := bufio.NewScanner(resp.Body)
+	for _, want := range []string{"data: first", "", "data: second"} {
+		if !lines.Scan() || lines.Text() != want {
+			t.Fatalf("want %q, got %q, error %v", want, lines.Text(), lines.Err())
+		}
+	}
+	h.drain()
+	for lines.Scan() {
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("stream did not drain before the test deadline: %v", ctx.Err())
 	}
 }

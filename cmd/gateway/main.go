@@ -179,14 +179,15 @@ func main() {
 	}
 
 	handler := router.New(cfg, &repository.Repository{Request: repository.NewRequestLogRepository(analyticsDB)}, router.Deps{
-		Ingress:       ingressPolicy,
-		ConfigCache:   configCache,
-		Authenticator: authenticator,
-		Limiter:       limiter,
-		Cache:         respCache,
-		Proxy:         reverseProxy,
-		Metrics:       metrics,
-		HealthChecker: healthChecker,
+		ShutdownContext: rootCtx,
+		Ingress:         ingressPolicy,
+		ConfigCache:     configCache,
+		Authenticator:   authenticator,
+		Limiter:         limiter,
+		Cache:           respCache,
+		Proxy:           reverseProxy,
+		Metrics:         metrics,
+		HealthChecker:   healthChecker,
 	}, log)
 
 	addr := fmt.Sprintf("%s:%d", cfg.Gateway.Host, cfg.Gateway.Port)
