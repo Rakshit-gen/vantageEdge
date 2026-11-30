@@ -32,7 +32,7 @@ func New(svc *service.Service, log *logger.Logger) *Handlers {
 func (h *Handlers) RegisterRoutes(r chi.Router) {
 	r.Get("/tenants/me", h.GetMyTenant)
 	r.Put("/tenants/me", h.UpdateMyTenant)
-	r.Delete("/tenants/me", h.DeleteMyTenant)
+	r.With(cpmiddleware.RequireOwner).Delete("/tenants/me", h.DeleteMyTenant)
 
 	r.Get("/analytics", h.GetAnalytics)
 

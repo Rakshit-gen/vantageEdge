@@ -17,6 +17,7 @@ type Claims struct {
 	TenantID    string `json:"tenant_id,omitempty"`
 	Email       string `json:"email,omitempty"`
 	Role        string `json:"role,omitempty"`
+	Scope       string `json:"scope,omitempty"`
 	jwt.RegisteredClaims
 }
 

@@ -42,7 +42,12 @@ func (r *apiKeyRepository) GetByID(ctx context.Context, id uuid.UUID) (*models.A
 
 func (r *apiKeyRepository) GetByHash(ctx context.Context, hash string) (*models.APIKey, error) {
 	var key models.APIKey
-	query := `SELECT * FROM api_keys WHERE key_hash = $1 AND is_active = true`
+	query := `SELECT k.* FROM api_keys k
+		JOIN tenants t ON t.id = k.tenant_id AND t.status = 'active'
+		WHERE k.key_hash = $1 AND k.is_active = true
+		AND (k.user_id IS NULL OR EXISTS (
+			SELECT 1 FROM users u WHERE u.id = k.user_id AND u.tenant_id = k.tenant_id AND u.status = 'active'
+		))`
 	err := r.db.GetContext(ctx, &key, query, hash)
 	return &key, err
 }

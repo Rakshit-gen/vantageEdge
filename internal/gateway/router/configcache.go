@@ -229,6 +229,7 @@ func toTenantConfig(pb *configpb.TenantConfig) (*tenantConfig, error) {
 			Methods:                    models.StringArray(r.Methods),
 			Priority:                   int(r.Priority),
 			AuthMode:                   r.AuthMode,
+			RequiredScopes:             models.StringArray(r.RequiredScopes),
 			IsActive:                   true, // the control plane only ever includes active routes
 			RateLimitEnabled:           r.RateLimitEnabled,
 			RateLimitRequestsPerSecond: int(r.RateLimitRequestsPerSecond),

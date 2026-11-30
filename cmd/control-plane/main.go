@@ -110,7 +110,7 @@ func main() {
 
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Use(cpmiddleware.LimitBody)
-		r.Use(cpmiddleware.RequireAuth(jwtValidator, svc.Auth, log))
+		r.Use(cpmiddleware.RequireAuth(jwtValidator, svc.Auth, repos.Tenant, log))
 		h.RegisterRoutes(r)
 	})
 

@@ -12,10 +12,15 @@ package middleware
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/google/uuid"
+	"github.com/vantageedge/backend/internal/auth"
 	"github.com/vantageedge/backend/internal/auth/apikey"
 	authjwt "github.com/vantageedge/backend/internal/auth/jwt"
 	"github.com/vantageedge/backend/internal/models"
@@ -64,26 +69,50 @@ func NewAuthenticator(jwtValidator *authjwt.JWTValidator, apiKeys *apikey.Valida
 // rejected rather than silently trusted, so an authenticated user for
 // tenant A can't be attributed to tenant B just by hitting B's subdomain.
 func (a *Authenticator) Authenticate(ctx context.Context, r *http.Request, route *models.Route, tenantID uuid.UUID) (*Identity, error) {
+	check := func(identity *Identity, err error) (*Identity, error) {
+		if err != nil {
+			return nil, err
+		}
+		for _, scope := range route.RequiredScopes {
+			if !slices.Contains(identity.Scopes, scope) &&
+				!(identity.Method == "apikey" && slices.Contains(identity.Scopes, "*")) {
+				return nil, ErrScopeDenied
+			}
+		}
+		return identity, nil
+	}
+
 	switch route.AuthMode {
 	case "public", "":
-		return &Identity{Method: "public", TenantID: tenantID}, nil
-
+		return check(&Identity{Method: "public", TenantID: tenantID}, nil)
 	case "jwt_required":
-		return a.authenticateJWT(ctx, r, tenantID)
-
+		return check(a.authenticateJWT(ctx, r, tenantID))
 	case "apikey_required":
-		return a.authenticateAPIKey(ctx, r, tenantID)
-
+		return check(a.authenticateAPIKey(ctx, r, tenantID))
 	case "both":
-		if id, err := a.authenticateJWT(ctx, r, tenantID); err == nil {
+		// This legacy mode accepts either credential. Scope checks apply
+		// to the selected credential without merging grants.
+		id, jwtErr := check(a.authenticateJWT(ctx, r, tenantID))
+		if jwtErr == nil {
 			return id, nil
 		}
-		return a.authenticateAPIKey(ctx, r, tenantID)
-
+		id, keyErr := check(a.authenticateAPIKey(ctx, r, tenantID))
+		if keyErr == nil {
+			return id, nil
+		}
+		if errors.Is(jwtErr, auth.ErrUnavailable) || errors.Is(keyErr, auth.ErrUnavailable) {
+			return nil, auth.ErrUnavailable
+		}
+		if errors.Is(jwtErr, ErrScopeDenied) || errors.Is(keyErr, ErrScopeDenied) {
+			return nil, ErrScopeDenied
+		}
+		return nil, keyErr
 	default:
 		return nil, fmt.Errorf("unknown auth_mode %q", route.AuthMode)
 	}
 }
+
+var ErrScopeDenied = errors.New("required route scope missing")
 
 func (a *Authenticator) authenticateJWT(ctx context.Context, r *http.Request, tenantID uuid.UUID) (*Identity, error) {
 	authHeader := r.Header.Get("Authorization")
@@ -102,7 +131,10 @@ func (a *Authenticator) authenticateJWT(ctx context.Context, r *http.Request, te
 	// authenticateAPIKey already does for API keys.
 	user, err := a.users.GetByClerkID(ctx, claims.ClerkUserID)
 	if err != nil {
-		return nil, fmt.Errorf("unknown clerk user")
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("unknown clerk user")
+		}
+		return nil, fmt.Errorf("%w: %w", auth.ErrUnavailable, err)
 	}
 	if user.Status != "active" {
 		return nil, fmt.Errorf("user is inactive")
@@ -115,6 +147,7 @@ func (a *Authenticator) authenticateJWT(ctx context.Context, r *http.Request, te
 		Method:      "jwt",
 		TenantID:    tenantID,
 		ClerkUserID: claims.ClerkUserID,
+		Scopes:      strings.Fields(claims.Scope),
 	}, nil
 }
 

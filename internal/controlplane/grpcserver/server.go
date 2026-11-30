@@ -106,6 +106,7 @@ func toRouteConfig(route *models.Route, origins []*models.Origin) *configpb.Rout
 		Methods:                    []string(route.Methods),
 		Priority:                   int32(route.Priority),
 		AuthMode:                   route.AuthMode,
+		RequiredScopes:             []string(route.RequiredScopes),
 		RateLimitEnabled:           route.RateLimitEnabled,
 		RateLimitRequestsPerSecond: int32(route.RateLimitRequestsPerSecond),
 		RateLimitBurst:             int32(route.RateLimitBurst),

@@ -3,12 +3,15 @@ package apikey
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/vantageedge/backend/internal/auth"
 	"github.com/vantageedge/backend/internal/repository"
 )
 
@@ -38,7 +41,10 @@ func (v *Validator) ValidateKey(ctx context.Context, keyString string) (*KeyInfo
 	// Look up the key in database
 	apiKey, err := v.repos.APIKey.GetByHash(ctx, keyHash)
 	if err != nil {
-		return nil, fmt.Errorf("invalid api key")
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("invalid api key")
+		}
+		return nil, fmt.Errorf("%w: %w", auth.ErrUnavailable, err)
 	}
 
 	if !apiKey.IsActive {

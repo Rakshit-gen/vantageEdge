@@ -58,15 +58,16 @@ type Origin struct {
 
 // Route represents a routing rule
 type Route struct {
-	ID          uuid.UUID   `json:"id" db:"id"`
-	TenantID    uuid.UUID   `json:"tenant_id" db:"tenant_id"`
-	OriginID    uuid.UUID   `json:"origin_id" db:"origin_id"`
-	Name        string      `json:"name" db:"name"`
-	PathPattern string      `json:"path_pattern" db:"path_pattern"`
-	Methods     StringArray `json:"methods" db:"methods"`
-	Priority    int         `json:"priority" db:"priority"`
-	AuthMode    string      `json:"auth_mode" db:"auth_mode"`
-	IsActive    bool        `json:"is_active" db:"is_active"`
+	ID             uuid.UUID   `json:"id" db:"id"`
+	TenantID       uuid.UUID   `json:"tenant_id" db:"tenant_id"`
+	OriginID       uuid.UUID   `json:"origin_id" db:"origin_id"`
+	Name           string      `json:"name" db:"name"`
+	PathPattern    string      `json:"path_pattern" db:"path_pattern"`
+	Methods        StringArray `json:"methods" db:"methods"`
+	Priority       int         `json:"priority" db:"priority"`
+	AuthMode       string      `json:"auth_mode" db:"auth_mode"`
+	RequiredScopes StringArray `json:"required_scopes" db:"required_scopes"`
+	IsActive       bool        `json:"is_active" db:"is_active"`
 
 	// Rate limiting
 	RateLimitEnabled           bool   `json:"rate_limit_enabled" db:"rate_limit_enabled"`

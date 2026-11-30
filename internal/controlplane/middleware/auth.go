@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	authjwt "github.com/vantageedge/backend/internal/auth/jwt"
 	"github.com/vantageedge/backend/internal/controlplane/service"
+	"github.com/vantageedge/backend/internal/repository"
 	"github.com/vantageedge/backend/pkg/logger"
 )
 
@@ -36,7 +37,7 @@ const (
 // and user identity to the request context. It provisions a tenant/user
 // record on first sight of a Clerk identity, mirroring the auto-create
 // behavior handlers already relied on for client-supplied tenant IDs.
-func RequireAuth(validator *authjwt.JWTValidator, authSvc service.AuthService, log *logger.Logger) func(http.Handler) http.Handler {
+func RequireAuth(validator *authjwt.JWTValidator, authSvc service.AuthService, tenants repository.TenantRepository, log *logger.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			authHeader := r.Header.Get("Authorization")
@@ -62,6 +63,21 @@ func RequireAuth(validator *authjwt.JWTValidator, authSvc service.AuthService, l
 				return
 			}
 
+			if user.Status != "active" {
+				http.Error(w, "Account is inactive", http.StatusForbidden)
+				return
+			}
+			tenant, err := tenants.GetByID(r.Context(), user.TenantID)
+			if err != nil {
+				log.Error().Err(err).Msg("Failed to verify tenant status")
+				http.Error(w, "Tenant status unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			if tenant.Status != "active" || !allowsAdministrativeMethod(user.Role, r.Method) {
+				http.Error(w, "Forbidden", http.StatusForbidden)
+				return
+			}
+
 			ctx := context.WithValue(r.Context(), TenantIDKey, user.TenantID)
 			ctx = context.WithValue(ctx, UserIDKey, user.ID)
 			ctx = context.WithValue(ctx, ClerkUserIDKey, claims.ClerkUserID)
@@ -70,6 +86,27 @@ func RequireAuth(validator *authjwt.JWTValidator, authSvc service.AuthService, l
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+func allowsAdministrativeMethod(role, method string) bool {
+	switch role {
+	case "owner", "admin":
+		return true
+	case "member", "viewer":
+		return method == http.MethodGet || method == http.MethodHead
+	default:
+		return false
+	}
+}
+
+func RequireOwner(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Context().Value(RoleKey) != "owner" {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func respondUnauthorized(w http.ResponseWriter, message string) {

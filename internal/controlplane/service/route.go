@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/vantageedge/backend/internal/eventbus"
@@ -33,6 +34,7 @@ type CreateRouteRequest struct {
 	Methods                    []string  `json:"methods"`
 	Priority                   int       `json:"priority"`
 	AuthMode                   string    `json:"auth_mode"`
+	RequiredScopes             []string  `json:"required_scopes"`
 	IsActive                   bool      `json:"is_active"`
 	RateLimitEnabled           bool      `json:"rate_limit_enabled"`
 	RateLimitRequestsPerSecond int       `json:"rate_limit_requests_per_second"`
@@ -67,6 +69,7 @@ type UpdateRouteRequest struct {
 	Methods                    []string `json:"methods"`
 	Priority                   *int     `json:"priority"`
 	AuthMode                   *string  `json:"auth_mode"`
+	RequiredScopes             []string `json:"required_scopes"`
 	IsActive                   *bool    `json:"is_active"`
 	RateLimitEnabled           *bool    `json:"rate_limit_enabled"`
 	RateLimitRequestsPerSecond *int     `json:"rate_limit_requests_per_second"`
@@ -78,6 +81,21 @@ type UpdateRouteRequest struct {
 	TimeoutSeconds             *int     `json:"timeout_seconds"`
 	RetryAttempts              *int     `json:"retry_attempts"`
 	LoadBalancing              *string  `json:"load_balancing"`
+}
+
+func validateRouteScopes(route *models.Route) error {
+	if len(route.RequiredScopes) > 32 {
+		return fmt.Errorf("at most 32 required scopes are supported")
+	}
+	if len(route.RequiredScopes) > 0 && (route.AuthMode == "" || route.AuthMode == "public") {
+		return fmt.Errorf("required scopes need an authenticated route")
+	}
+	for _, scope := range route.RequiredScopes {
+		if scope == "" || scope == "*" || len(scope) > 128 || len(strings.Fields(scope)) != 1 || strings.TrimSpace(scope) != scope {
+			return fmt.Errorf("invalid required scope")
+		}
+	}
+	return nil
 }
 
 type routeService struct {
@@ -105,6 +123,7 @@ func (s *routeService) CreateRoute(ctx context.Context, req *CreateRouteRequest)
 		Methods:                    models.StringArray(req.Methods),
 		Priority:                   req.Priority,
 		AuthMode:                   req.AuthMode,
+		RequiredScopes:             models.StringArray(req.RequiredScopes),
 		IsActive:                   req.IsActive,
 		RateLimitEnabled:           req.RateLimitEnabled,
 		RateLimitRequestsPerSecond: req.RateLimitRequestsPerSecond,
@@ -119,6 +138,9 @@ func (s *routeService) CreateRoute(ctx context.Context, req *CreateRouteRequest)
 		Metadata:                   models.JSONB{},
 	}
 
+	if err := validateRouteScopes(route); err != nil {
+		return nil, err
+	}
 	if err := s.repos.Route.Create(ctx, route); err != nil {
 		s.logger.Error().Err(err).Msg("Failed to create route")
 		return nil, err
@@ -196,6 +218,12 @@ func (s *routeService) UpdateRoute(ctx context.Context, id uuid.UUID, req *Updat
 		route.LoadBalancing = *req.LoadBalancing
 	}
 
+	if req.RequiredScopes != nil {
+		route.RequiredScopes = models.StringArray(req.RequiredScopes)
+	}
+	if err := validateRouteScopes(route); err != nil {
+		return nil, err
+	}
 	if err := s.repos.Route.Update(ctx, route); err != nil {
 		s.logger.Error().Err(err).Str("route_id", id.String()).Msg("Failed to update route")
 		return nil, err

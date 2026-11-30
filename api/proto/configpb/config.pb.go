@@ -232,9 +232,10 @@ type RouteConfig struct {
 	RetryAttempts              int32                  `protobuf:"varint,15,opt,name=retry_attempts,json=retryAttempts,proto3" json:"retry_attempts,omitempty"`
 	Origins                    []*OriginConfig        `protobuf:"bytes,16,rep,name=origins,proto3" json:"origins,omitempty"`
 	// weighted (default) | round_robin | least_conn | ip_hash
-	LoadBalancing string `protobuf:"bytes,17,opt,name=load_balancing,json=loadBalancing,proto3" json:"load_balancing,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	LoadBalancing  string   `protobuf:"bytes,17,opt,name=load_balancing,json=loadBalancing,proto3" json:"load_balancing,omitempty"`
+	RequiredScopes []string `protobuf:"bytes,18,rep,name=required_scopes,json=requiredScopes,proto3" json:"required_scopes,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *RouteConfig) Reset() {
@@ -386,6 +387,13 @@ func (x *RouteConfig) GetLoadBalancing() string {
 	return ""
 }
 
+func (x *RouteConfig) GetRequiredScopes() []string {
+	if x != nil {
+		return x.RequiredScopes
+	}
+	return nil
+}
+
 type OriginConfig struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	Id              string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -485,7 +493,7 @@ const file_api_proto_config_proto_rawDesc = "" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1c\n" +
 	"\tsubdomain\x18\x02 \x01(\tR\tsubdomain\x12\x16\n" +
 	"\x06status\x18\x03 \x01(\tR\x06status\x12:\n" +
-	"\x06routes\x18\x04 \x03(\v2\".vantageedge.config.v1.RouteConfigR\x06routes\"\xad\x05\n" +
+	"\x06routes\x18\x04 \x03(\v2\".vantageedge.config.v1.RouteConfigR\x06routes\"\xd6\x05\n" +
 	"\vRouteConfig\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12!\n" +
@@ -504,7 +512,8 @@ const file_api_proto_config_proto_rawDesc = "" +
 	"\x0ftimeout_seconds\x18\x0e \x01(\x05R\x0etimeoutSeconds\x12%\n" +
 	"\x0eretry_attempts\x18\x0f \x01(\x05R\rretryAttempts\x12=\n" +
 	"\aorigins\x18\x10 \x03(\v2#.vantageedge.config.v1.OriginConfigR\aorigins\x12%\n" +
-	"\x0eload_balancing\x18\x11 \x01(\tR\rloadBalancing\"\xe0\x01\n" +
+	"\x0eload_balancing\x18\x11 \x01(\tR\rloadBalancing\x12'\n" +
+	"\x0frequired_scopes\x18\x12 \x03(\tR\x0erequiredScopes\"\xe0\x01\n" +
 	"\fOriginConfig\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x10\n" +
 	"\x03url\x18\x02 \x01(\tR\x03url\x12\x16\n" +

@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -81,6 +83,10 @@ func (s *authService) SyncUser(ctx context.Context, req *SyncUserRequest) (*mode
 			}
 		}
 		return existingUser, nil
+	}
+
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("lookup existing user: %w", err)
 	}
 
 	// User doesn't exist yet. The JWT session token may not carry an email

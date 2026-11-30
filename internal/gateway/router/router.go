@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/vantageedge/backend/internal/auth"
 	"github.com/vantageedge/backend/internal/gateway/middleware"
 	"github.com/vantageedge/backend/internal/gateway/proxy"
 	"github.com/vantageedge/backend/internal/loadbalancer"
@@ -172,10 +173,18 @@ func (g *Gateway) handleRequest(w http.ResponseWriter, r *http.Request) {
 	identity, err := g.authenticator.Authenticate(ctx, r, route, tenantID)
 	if err != nil {
 		g.logger.Debug().Err(err).Str("route_id", route.ID.String()).Msg("Authentication failed")
-		w.Header().Set("WWW-Authenticate", `Bearer`)
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
-		g.observe(tenantID, route, r, http.StatusUnauthorized, time.Since(start))
-		g.logRequest(tenantID, &route.ID, r, http.StatusUnauthorized, time.Since(start), false, false, "")
+		status := http.StatusUnauthorized
+		switch {
+		case errors.Is(err, auth.ErrUnavailable):
+			status = http.StatusServiceUnavailable
+		case errors.Is(err, middleware.ErrScopeDenied):
+			status = http.StatusForbidden
+		default:
+			w.Header().Set("WWW-Authenticate", "Bearer")
+		}
+		http.Error(w, http.StatusText(status), status)
+		g.observe(tenantID, route, r, status, time.Since(start))
+		g.logRequest(tenantID, &route.ID, r, status, time.Since(start), false, false, "")
 		return
 	}
 

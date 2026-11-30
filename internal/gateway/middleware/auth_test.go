@@ -114,6 +114,16 @@ func TestAuthenticateJWT_RejectsTokenForDifferentTenant(t *testing.T) {
 	if _, err := a.Authenticate(context.Background(), req, route, otherTenant); err == nil {
 		t.Fatal("expected a token to be rejected against a different tenant, but it authenticated")
 	}
+	route.RequiredScopes = models.StringArray{"records:read"}
+	if _, err := a.Authenticate(context.Background(), req, route, ownTenant); !errors.Is(err, ErrScopeDenied) {
+		t.Fatalf("expected scope denial, got %v", err)
+	}
+	claims.Scope = "records:read records:write"
+	req.Header.Set("Authorization", "Bearer "+signToken(t, key, claims))
+	if _, err := a.Authenticate(context.Background(), req, route, ownTenant); err != nil {
+		t.Fatalf("expected scoped JWT to authorize: %v", err)
+	}
+
 	users.byClerkID["user_123"].Status = "suspended"
 	if _, err := a.Authenticate(context.Background(), req, route, ownTenant); err == nil {
 		t.Fatal("suspended user authenticated")
