@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"syscall"
@@ -103,10 +102,7 @@ func main() {
 
 	var limiter ratelimit.Limiter
 	var respCache *middleware.ResponseCache
-	redisURL := (&url.URL{
-		Scheme: "redis", User: url.UserPassword("", cfg.Redis.Password),
-		Host: cfg.Redis.Address(), Path: fmt.Sprintf("/%d", cfg.Redis.DB),
-	}).String()
+	redisURL := cfg.Redis.ConnectionURL(production)
 	openRedis := redispkg.NewClient
 	if production {
 		openRedis = redispkg.NewBoundedClient

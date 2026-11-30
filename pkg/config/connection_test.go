@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/lib/pq"
+	"github.com/redis/go-redis/v9"
 )
 
 func TestPostgresOptionsPreserveSpecialCharacters(t *testing.T) {
@@ -27,5 +28,17 @@ func TestRedisAddressSupportsIPv6(t *testing.T) {
 		if got := cfg.Address(); got != "[::1]:6379" {
 			t.Fatalf("host %q: address %q", host, got)
 		}
+	}
+}
+
+func TestProductionRedisUsesVerifiedTLS(t *testing.T) {
+	cfg := RedisConfig{Host: "quota.example.test", Port: 6379, Password: " a@b/# ", DB: 2}
+	options, err := redis.ParseURL(cfg.ConnectionURL(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if options.TLSConfig == nil || options.TLSConfig.InsecureSkipVerify ||
+		options.TLSConfig.ServerName != cfg.Host || options.Password != cfg.Password || options.DB != cfg.DB {
+		t.Fatal("production Redis options must preserve credentials and verify the server name")
 	}
 }

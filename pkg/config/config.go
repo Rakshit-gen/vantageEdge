@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -295,6 +296,19 @@ func quotePostgresOption(value string) string {
 func (c *RedisConfig) Address() string {
 	host := strings.TrimPrefix(strings.TrimSuffix(c.Host, "]"), "[")
 	return net.JoinHostPort(host, strconv.Itoa(c.Port))
+}
+
+// ConnectionURL uses verified Redis TLS in production.
+func (c *RedisConfig) ConnectionURL(production bool) string {
+	scheme := "redis"
+	if production {
+		scheme = "rediss"
+	}
+	address := url.URL{Scheme: scheme, Host: c.Address(), Path: "/" + strconv.Itoa(c.DB)}
+	if c.Password != "" {
+		address.User = url.UserPassword("", c.Password)
+	}
+	return address.String()
 }
 
 // Helper functions
