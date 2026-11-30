@@ -31,9 +31,9 @@ Production Compose, Kubernetes and Helm packaging, readiness, backup and restore
 
 ## Configuration schema and authorization rollout
 
-Apply migrations 000010 and 000011 during a coordinated control-plane and gateway update. Older SQL readers use `SELECT *` for routes and may reject the new scope column. Older gateways do not enforce the new gRPC scope field. Configure scoped routes only after the full fleet has been updated. Migration 000010 refuses a down migration while scoped routes exist to prevent losing authorization policy.
+Apply migrations 000010 through 000013 during a coordinated control-plane and gateway update. Older SQL readers use `SELECT *` for routes and may reject the new scope column. Older gateways do not enforce the new gRPC scope field. Configure scoped routes only after the full fleet has been updated. Migration 000010 refuses a down migration while scoped routes exist to prevent losing authorization policy.
 
-`required_scopes` accepts up to 32 scope names and requires all names on the selected credential. JWT routes read the verified space-delimited `scope` claim. API keys use their stored grants. Legacy `both` continues to accept either credential independently. Route scope support does not introduce a both-required mode.
+`required_scopes` accepts up to 32 scope names and requires all names on the selected credential. JWT routes read the verified space-delimited `scope` claim. API keys use their stored grants. Legacy `both` and explicit `either` accept either credential independently. Use `both_required` for a Bearer JWT and an `X-API-Key` header. Both credentials must belong to the routed tenant and independently meet its scope requirements. A user-bound key must match the JWT principal. Enable the new modes only after every gateway supports them.
 
 ## Trusted gateway ingress
 
@@ -55,3 +55,8 @@ gh attestation verify "$archive" --repo Rakshit-gen/vantageEdge \
 ```
 
 Hosted release publication and independent signature verification remain unverified.
+
+
+## Readiness and cache isolation
+
+Use `/health` for liveness and `/ready` for readiness. Readiness checks PostgreSQL, plus the authenticated configuration RPC and production quota Redis where configured for the gateway. It fails during shutdown. The production response cache is off by default. When enabling it, set `CACHE_REDIS_URL` to a dedicated Redis instance, separate from quota state. A second database number or alias to the same server does not provide eviction isolation.

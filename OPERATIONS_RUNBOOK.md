@@ -6,7 +6,7 @@ Preserve migrator logs and inspect the schema ledger. The command rolls back the
 
 ## Configuration fetch failures
 
-Check TLS validity and trust, the configured server DNS name, client URI SAN allowlisting, gRPC bind address and database reachability. Compare results from every replica using the same test tenant. An authoritative missing tenant clears its cached entry. During fetch outages a warm configuration can remain usable for 30 seconds after the normal TTL. The current metrics do not establish a propagation SLA.
+Check TLS validity and trust, the configured server DNS name, client URI SAN allowlisting, gRPC bind address and database reachability. Compare results from every replica using the same test tenant. An authoritative missing tenant clears its cached entry. During fetch outages only explicitly public, unmetered GET and HEAD service can use warm configuration for up to 30 seconds after the normal TTL. The current metrics do not establish a propagation SLA.
 
 ## Dependency and traffic failures
 
@@ -15,3 +15,5 @@ Check gateway status, error and duration series before restarting services. Duri
 API-key usage is batched with one writer per validator and up to 1,024 pending distinct keys. Inspect `vantageedge_gateway_api_key_usage_dropped_total` for capacity drops and failed batches. Pending data is ephemeral and may be lost when the process exits. Analytics skips unknown tenants and can drop traffic records under contention. These counters cannot replace durable administrative audit records.
 
 For qualification incidents preserve timestamps, replica identity, artifact SHA, deployment settings, offered load and error reports. Use disposable targets for fault injection. Restore and failover timings remain unverified.
+
+Request analytics drops on queue saturation or batch write failure. Inspect `vantageedge_gateway_request_logs_dropped_total`. The gateway stages up to 1,024 entries and writes at most 128 per batch.

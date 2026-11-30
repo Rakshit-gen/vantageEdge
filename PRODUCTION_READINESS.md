@@ -5,9 +5,9 @@
 | Release gate | Evidence |
 |---|---|
 | Local race suite and vet | Passed on Go 1.26.11. |
-| Fresh schema, legacy upgrade, parallel migration | Passed on disposable local PostgreSQL. First-route HTTP traffic, image startup and operator onboarding remain unverified. |
+| Fresh schema, legacy upgrade, parallel migration | Passed on disposable local PostgreSQL. First-route HTTP forwarding and stored rewriting passed with the local integration harness. Full Compose startup and operator onboarding remain unverified. |
 | Authentication, authorization and tenant isolation | Configuration transport handshake matrix passed locally. Full data-plane and administrative matrices remain unverified. |
-| Configuration and revocation SLA | Unverified. PostgreSQL snapshots contain a committed revision, and gateways refresh on demand after the TTL. Cross-replica SLA measurement and revocation under partitions remain open. |
+| Configuration and revocation SLA | Unverified. PostgreSQL snapshots contain a committed revision, and gateways refresh on demand after the TTL. Two independent loopback config servers propagated a tenant suspension to three gateway caches in one integration process. Multi-process SLA measurement and revocation under partitions remain open. |
 | 99.99% gateway availability objective | Proposed. Requires an agreed availability SLI, workload and observation period. No monthly availability measurement. |
 | Basic proxying p99 added latency below 5 ms and at least 30% steady-state headroom | Proposed. Sustainable capacity remains unmeasured. |
 | Zero duplicate non-idempotent operations during retry scenarios | Unverified. |
