@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 	"github.com/vantageedge/backend/internal/models"
 	"github.com/vantageedge/backend/pkg/database"
 )
@@ -15,6 +16,7 @@ type APIKeyRepository interface {
 	Update(ctx context.Context, key *models.APIKey) error
 	Delete(ctx context.Context, id uuid.UUID) error
 	UpdateUsage(ctx context.Context, id uuid.UUID) error
+	UpdateUsageBatch(ctx context.Context, counts map[uuid.UUID]int64) error
 }
 
 type apiKeyRepository struct {
@@ -74,5 +76,20 @@ func (r *apiKeyRepository) Delete(ctx context.Context, id uuid.UUID) error {
 func (r *apiKeyRepository) UpdateUsage(ctx context.Context, id uuid.UUID) error {
 	query := `UPDATE api_keys SET usage_count = usage_count + 1, last_used_at = NOW() WHERE id = $1`
 	_, err := r.db.ExecContext(ctx, query, id)
+	return err
+}
+
+func (r *apiKeyRepository) UpdateUsageBatch(ctx context.Context, counts map[uuid.UUID]int64) error {
+	ids := make([]string, 0, len(counts))
+	values := make([]int64, 0, len(counts))
+	for id, count := range counts {
+		ids = append(ids, id.String())
+		values = append(values, count)
+	}
+	_, err := r.db.ExecContext(ctx, `
+		UPDATE api_keys AS k SET usage_count = k.usage_count + b.count, last_used_at = NOW()
+		FROM unnest($1::uuid[], $2::bigint[]) AS b(id, count)
+		WHERE k.id = b.id
+	`, pq.Array(ids), pq.Array(values))
 	return err
 }

@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,12 +18,15 @@ import (
 )
 
 type Validator struct {
-	repos      *repository.Repository
-	usageSlots chan struct{}
+	repos          *repository.Repository
+	usageMu        sync.Mutex
+	pendingUsage   map[uuid.UUID]int64
+	usageScheduled bool
+	usageDropped   atomic.Int64
 }
 
 func NewValidator(repos *repository.Repository) *Validator {
-	return &Validator{repos: repos, usageSlots: make(chan struct{}, 8)}
+	return &Validator{repos: repos, pendingUsage: make(map[uuid.UUID]int64)}
 }
 
 // ValidateKey validates an API key and returns the associated tenant and user IDs
@@ -66,19 +71,50 @@ func (v *Validator) ValidateKey(ctx context.Context, keyString string) (*KeyInfo
 	}, nil
 }
 
-// trackUsage drops best-effort writes when all writer slots are occupied.
+const maxPendingUsageKeys = 1024
+
+// trackUsage aggregates best-effort counters with one writer per validator.
 func (v *Validator) trackUsage(id uuid.UUID) {
-	select {
-	case v.usageSlots <- struct{}{}:
-	default:
+	v.usageMu.Lock()
+	defer v.usageMu.Unlock()
+	if _, exists := v.pendingUsage[id]; !exists && len(v.pendingUsage) >= maxPendingUsageKeys {
+		v.usageDropped.Add(1)
 		return
 	}
-	go func() {
-		defer func() { <-v.usageSlots }()
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = v.repos.APIKey.UpdateUsage(ctx, id)
-	}()
+	v.pendingUsage[id]++
+	if !v.usageScheduled {
+		v.usageScheduled = true
+		time.AfterFunc(time.Second, v.flushUsage)
+	}
+}
+
+func (v *Validator) flushUsage() {
+	v.usageMu.Lock()
+	batch := v.pendingUsage
+	v.pendingUsage = make(map[uuid.UUID]int64)
+	v.usageMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	err := v.repos.APIKey.UpdateUsageBatch(ctx, batch)
+	cancel()
+	if err != nil {
+		for _, count := range batch {
+			v.usageDropped.Add(count)
+		}
+	}
+
+	v.usageMu.Lock()
+	defer v.usageMu.Unlock()
+	if len(v.pendingUsage) == 0 {
+		v.usageScheduled = false
+		return
+	}
+	time.AfterFunc(time.Second, v.flushUsage)
+}
+
+// DroppedUsage reports the cumulative number of dropped best-effort uses.
+func (v *Validator) DroppedUsage() int64 {
+	return v.usageDropped.Load()
 }
 
 // KeyInfo contains the validated key information

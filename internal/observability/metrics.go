@@ -91,6 +91,14 @@ func NewMetrics(namespace string) *Metrics {
 	return m
 }
 
+// RegisterUsageDrops exports discarded API-key usage events.
+func (m *Metrics) RegisterUsageDrops(count func() int64) {
+	m.registry.MustRegister(prometheus.NewCounterFunc(prometheus.CounterOpts{
+		Name: "vantageedge_gateway_api_key_usage_dropped_total",
+		Help: "API-key usage events discarded before a successful batch write.",
+	}, func() float64 { return float64(count()) }))
+}
+
 // Handler returns the /metrics HTTP handler for this service's registry.
 func (m *Metrics) Handler() http.Handler {
 	return promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{})

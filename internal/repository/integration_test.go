@@ -211,6 +211,13 @@ func TestIntegration_APIKeyHashLookup(t *testing.T) {
 	if reloaded.UsageCount != 1 {
 		t.Fatalf("expected usage_count to be incremented to 1, got %d", reloaded.UsageCount)
 	}
+	if err := repos.APIKey.UpdateUsageBatch(ctx, map[uuid.UUID]int64{key.ID: 7, uuid.New(): 9}); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err = repos.APIKey.GetByID(ctx, key.ID)
+	if err != nil || reloaded.UsageCount != 8 {
+		t.Fatalf("batched usage = %v, error = %v", reloaded, err)
+	}
 }
 
 func TestIntegration_RequestLogAnalytics(t *testing.T) {
@@ -291,7 +298,7 @@ func TestIntegration_ConfigRevisionFollowsCommittedChanges(t *testing.T) {
 	repos := New(db)
 	ctx := context.Background()
 	id := "revision-" + uuid.NewString()[:8]
-	tenant := &models.Tenant{Name: "Revision", Subdomain: id, ClerkOrgID: id, Status: "active"}
+	tenant := &models.Tenant{Name: "Revision", Subdomain: id, ClerkOrgID: &id, Status: "active"}
 	if err := repos.Tenant.Create(ctx, tenant); err != nil {
 		t.Fatal(err)
 	}

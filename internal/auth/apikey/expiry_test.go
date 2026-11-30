@@ -24,10 +24,8 @@ func (f fakeAPIKeyRepo) GetByHash(ctx context.Context, hash string) (*models.API
 	return f.key, nil
 }
 
-// UpdateUsage is overridden as a no-op: ValidateKey fires it in a
-// background goroutine, and the embedded nil APIKeyRepository would panic
-// if it were actually dispatched to.
-func (f fakeAPIKeyRepo) UpdateUsage(ctx context.Context, id uuid.UUID) error {
+// Unit tests keep usage writes in memory.
+func (f fakeAPIKeyRepo) UpdateUsageBatch(context.Context, map[uuid.UUID]int64) error {
 	return nil
 }
 
@@ -114,29 +112,31 @@ func TestValidateKey_RejectsEmptyKey(t *testing.T) {
 	}
 }
 
-type blockedUsageRepository struct {
+type recordingUsageRepository struct {
 	fakeAPIKeyRepo
-	started chan struct{}
+	batches chan map[uuid.UUID]int64
 }
 
-func (r blockedUsageRepository) UpdateUsage(ctx context.Context, _ uuid.UUID) error {
-	r.started <- struct{}{}
-	<-ctx.Done()
-	return ctx.Err()
+func (r recordingUsageRepository) UpdateUsageBatch(_ context.Context, batch map[uuid.UUID]int64) error {
+	r.batches <- batch
+	return nil
 }
 
-func TestUsageWritesAreBounded(t *testing.T) {
-	repo := blockedUsageRepository{
-		fakeAPIKeyRepo: fakeAPIKeyRepo{key: &models.APIKey{IsActive: true}},
-		started:        make(chan struct{}, 100),
-	}
+func TestUsageBatchAggregatesAndCapsPendingKeys(t *testing.T) {
+	repo := recordingUsageRepository{batches: make(chan map[uuid.UUID]int64, 1)}
 	validator := NewValidator(&repository.Repository{APIKey: repo})
-	for i := 0; i < 100; i++ {
-		if _, err := validator.ValidateKey(context.Background(), "test-key"); err != nil {
-			t.Fatal(err)
-		}
+	// Disable timer scheduling for deterministic manual flushing.
+	validator.usageScheduled = true
+	first := uuid.New()
+	for i := 0; i < 20; i++ {
+		validator.trackUsage(first)
 	}
-	if got := len(validator.usageSlots); got != cap(validator.usageSlots) {
-		t.Fatalf("writers occupied = %d, want %d", got, cap(validator.usageSlots))
+	for i := 1; i <= maxPendingUsageKeys; i++ {
+		validator.trackUsage(uuid.New())
+	}
+	validator.flushUsage()
+	batch := <-repo.batches
+	if len(batch) != maxPendingUsageKeys || batch[first] != 20 || validator.DroppedUsage() != 1 {
+		t.Fatalf("batch size=%d, first=%d, dropped=%d", len(batch), batch[first], validator.DroppedUsage())
 	}
 }

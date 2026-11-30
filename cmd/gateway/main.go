@@ -121,6 +121,7 @@ func main() {
 
 	reverseProxy := proxy.NewReverseProxyWithPolicy(60*time.Second, upstreamPolicy)
 	metrics := observability.NewMetrics("vantageedge_gateway")
+	metrics.RegisterUsageDrops(apiKeyValidator.DroppedUsage)
 	healthChecker := loadbalancer.NewHealthCheckerWithPolicy(log, cfg.LoadBalancer.HealthCheckInterval, upstreamPolicy)
 
 	// Tenant/route/origin config comes from the control plane's gRPC
