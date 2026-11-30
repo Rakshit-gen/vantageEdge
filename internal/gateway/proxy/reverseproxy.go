@@ -81,26 +81,29 @@ func (rp *ReverseProxy) ProxyRequest(
 	// Clone the request
 	proxyReq := req.Clone(ctx)
 
-	// Build the target URL. Origins are often saved with a trailing slash
-	// ("https://api.example.com/"); joining that to "/users" as-is gave
-	// "//users", which many servers treat as a different path.
-	targetURL := strings.TrimRight(origin.URL, "/")
-	if pathRewrite != nil {
-		targetURL += pathRewrite.RewritePath(req.URL.Path)
-	} else {
-		targetURL += req.URL.Path
-	}
-
-	if req.URL.RawQuery != "" {
-		targetURL += "?" + req.URL.RawQuery
-	}
-
-	// Parse and set the target URL
-	parsedURL, err := url.Parse(targetURL)
+	parsedURL, err := url.Parse(origin.URL)
 	if err != nil {
 		cancel()
 		return nil, cancel, err
 	}
+	requestPath := req.URL.EscapedPath()
+	if pathRewrite != nil {
+		requestPath = pathRewrite.RewritePath(requestPath)
+	}
+	basePath := strings.TrimRight(parsedURL.EscapedPath(), "/")
+	escapedPath := basePath + "/" + strings.TrimPrefix(requestPath, "/")
+	path, err := url.PathUnescape(escapedPath)
+	if err != nil {
+		cancel()
+		return nil, cancel, err
+	}
+	parsedURL.Path = path
+	parsedURL.RawPath = escapedPath
+	if parsedURL.RawQuery != "" && req.URL.RawQuery != "" {
+		parsedURL.RawQuery += "&"
+	}
+	parsedURL.RawQuery += req.URL.RawQuery
+	parsedURL.ForceQuery = parsedURL.ForceQuery || req.URL.ForceQuery
 	proxyReq.URL = parsedURL
 	proxyReq.RequestURI = ""
 

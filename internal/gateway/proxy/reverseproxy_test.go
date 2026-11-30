@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/vantageedge/backend/internal/models"
 )
@@ -154,5 +155,38 @@ func TestRemoveHopByHop(t *testing.T) {
 	}
 	if h.Get("X-Kept") != "yes" {
 		t.Error("an end-to-end header was stripped")
+	}
+}
+
+func TestProxyRequestPreservesRequestTarget(t *testing.T) {
+	targets := []string{
+		"/object/a%2Fb?x=a%2fb&x=two",
+		"/object/%252f?",
+		"/object/%E2%98%83/",
+		"/object/a/../b",
+		"/object/%3F%23",
+	}
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, r.RequestURI)
+	}))
+	defer origin.Close()
+	proxy := NewReverseProxy(time.Second)
+	for _, target := range targets {
+		t.Run(target, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, target, nil)
+			resp, cancel, err := proxy.ProxyRequest(request.Context(), request, &models.Origin{URL: origin.URL + "/base%2F/"}, nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cancel()
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := "/base%2F" + target; string(body) != want {
+				t.Fatalf("got %q, want %q", body, want)
+			}
+		})
 	}
 }

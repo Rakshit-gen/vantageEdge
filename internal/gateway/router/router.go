@@ -189,7 +189,7 @@ func (g *Gateway) handleRequest(w http.ResponseWriter, r *http.Request) {
 	var cacheKey string
 	if cacheable {
 		cacheKey = middleware.BuildCacheKey(tenantID.String(), route.ID.String(), identity.CacheIdentityKey(),
-			route.CacheKeyPattern, r.URL.Path, r.URL.RawQuery)
+			route.CacheKeyPattern, r.URL.EscapedPath(), r.URL.RawQuery)
 		if cached, ok := g.cache.Get(ctx, cacheKey); ok {
 			g.writeCachedResponse(w, cached)
 			g.metrics.CacheResults.WithLabelValues(tenantID.String(), route.ID.String(), "hit").Inc()
