@@ -5,6 +5,7 @@ import (
 )
 
 type Repository struct {
+	db      *database.DB
 	Tenant  TenantRepository
 	User    UserRepository
 	Origin  OriginRepository
@@ -15,6 +16,7 @@ type Repository struct {
 
 func New(db *database.DB) *Repository {
 	return &Repository{
+		db:      db,
 		Tenant:  NewTenantRepository(db),
 		User:    NewUserRepository(db),
 		Origin:  NewOriginRepository(db),

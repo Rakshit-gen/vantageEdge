@@ -285,3 +285,45 @@ func TestIntegration_RequestLogAnalytics(t *testing.T) {
 		t.Fatalf("TopRoutes wrong: %+v", top)
 	}
 }
+
+func TestIntegration_ConfigRevisionFollowsCommittedChanges(t *testing.T) {
+	db := testDB(t)
+	repos := New(db)
+	ctx := context.Background()
+	id := "revision-" + uuid.NewString()[:8]
+	tenant := &models.Tenant{Name: "Revision", Subdomain: id, ClerkOrgID: id, Status: "active"}
+	if err := repos.Tenant.Create(ctx, tenant); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repos.Tenant.Delete(ctx, tenant.ID) })
+	first, err := repos.ReadConfigSnapshot(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tx, err := db.BeginTxx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "UPDATE tenants SET status = 'suspended' WHERE id = $1", tenant.ID); err != nil {
+		t.Fatal(err)
+	}
+	during, err := repos.ReadConfigSnapshot(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if during.Revision != first.Revision || during.Tenant.Status != "active" {
+		t.Fatalf("uncommitted policy returned: revision %d, status %s", during.Revision, during.Tenant.Status)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	after, err := repos.ReadConfigSnapshot(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Revision <= first.Revision || after.Tenant.Status != "suspended" {
+		t.Fatalf("committed policy missing: revision %d, status %s", after.Revision, after.Tenant.Status)
+	}
+}

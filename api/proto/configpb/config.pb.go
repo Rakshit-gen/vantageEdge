@@ -151,6 +151,7 @@ type TenantConfig struct {
 	Subdomain     string                 `protobuf:"bytes,2,opt,name=subdomain,proto3" json:"subdomain,omitempty"`
 	Status        string                 `protobuf:"bytes,3,opt,name=status,proto3" json:"status,omitempty"`
 	Routes        []*RouteConfig         `protobuf:"bytes,4,rep,name=routes,proto3" json:"routes,omitempty"`
+	Revision      int64                  `protobuf:"varint,5,opt,name=revision,proto3" json:"revision,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -211,6 +212,13 @@ func (x *TenantConfig) GetRoutes() []*RouteConfig {
 		return x.Routes
 	}
 	return nil
+}
+
+func (x *TenantConfig) GetRevision() int64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
 }
 
 type RouteConfig struct {
@@ -488,12 +496,13 @@ const file_api_proto_config_proto_rawDesc = "" +
 	"\tsubdomain\x18\x01 \x01(\tR\tsubdomain\"\x1c\n" +
 	"\x1aStreamConfigUpdatesRequest\"0\n" +
 	"\x11ConfigUpdateEvent\x12\x1b\n" +
-	"\ttenant_id\x18\x01 \x01(\tR\btenantId\"\x9d\x01\n" +
+	"\ttenant_id\x18\x01 \x01(\tR\btenantId\"\xb9\x01\n" +
 	"\fTenantConfig\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1c\n" +
 	"\tsubdomain\x18\x02 \x01(\tR\tsubdomain\x12\x16\n" +
 	"\x06status\x18\x03 \x01(\tR\x06status\x12:\n" +
-	"\x06routes\x18\x04 \x03(\v2\".vantageedge.config.v1.RouteConfigR\x06routes\"\xd6\x05\n" +
+	"\x06routes\x18\x04 \x03(\v2\".vantageedge.config.v1.RouteConfigR\x06routes\x12\x1a\n" +
+	"\brevision\x18\x05 \x01(\x03R\brevision\"\xd6\x05\n" +
 	"\vRouteConfig\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12!\n" +

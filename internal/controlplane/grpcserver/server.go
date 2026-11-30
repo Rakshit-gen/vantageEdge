@@ -33,36 +33,25 @@ func (s *ConfigServer) GetTenantConfig(ctx context.Context, req *configpb.GetTen
 		return nil, status.Error(codes.InvalidArgument, "subdomain is required")
 	}
 
-	tenant, err := s.repos.Tenant.GetBySubdomain(ctx, req.Subdomain)
+	snapshot, err := s.repos.ReadConfigSnapshot(ctx, req.Subdomain)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, status.Error(codes.NotFound, "tenant not found")
 		}
-		s.logger.Error().Err(err).Msg("Failed to look up tenant for gRPC config request")
-		return nil, status.Error(codes.Unavailable, "tenant lookup unavailable")
+		s.logger.Error().Err(err).Msg("Failed to read configuration snapshot")
+		return nil, status.Error(codes.Unavailable, "configuration lookup unavailable")
 	}
 
-	routes, err := s.repos.Route.ListByTenant(ctx, tenant.ID)
-	if err != nil {
-		s.logger.Error().Err(err).Str("tenant_id", tenant.ID.String()).Msg("Failed to list routes for gRPC config request")
-		return nil, status.Error(codes.Internal, "failed to load routes")
+	pbRoutes := make([]*configpb.RouteConfig, 0, len(snapshot.Routes))
+	for _, route := range snapshot.Routes {
+		pbRoutes = append(pbRoutes, toRouteConfig(route, snapshot.Origins[route.ID]))
 	}
-
-	pbRoutes := make([]*configpb.RouteConfig, 0, len(routes))
-	for _, route := range routes {
-		origins, err := s.repos.Route.ListOrigins(ctx, route.ID)
-		if err != nil {
-			s.logger.Error().Err(err).Str("route_id", route.ID.String()).Msg("Failed to list origins for gRPC config request")
-			return nil, status.Error(codes.Internal, "failed to load route origins")
-		}
-		pbRoutes = append(pbRoutes, toRouteConfig(route, origins))
-	}
-
 	return &configpb.TenantConfig{
-		TenantId:  tenant.ID.String(),
-		Subdomain: tenant.Subdomain,
-		Status:    tenant.Status,
+		TenantId:  snapshot.Tenant.ID.String(),
+		Subdomain: snapshot.Tenant.Subdomain,
+		Status:    snapshot.Tenant.Status,
 		Routes:    pbRoutes,
+		Revision:  snapshot.Revision,
 	}, nil
 }
 

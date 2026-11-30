@@ -58,6 +58,7 @@ type Origin struct {
 
 // Route represents a routing rule
 type Route struct {
+	ConfigRevision int64       `json:"-" db:"-"`
 	ID             uuid.UUID   `json:"id" db:"id"`
 	TenantID       uuid.UUID   `json:"tenant_id" db:"tenant_id"`
 	OriginID       uuid.UUID   `json:"origin_id" db:"origin_id"`

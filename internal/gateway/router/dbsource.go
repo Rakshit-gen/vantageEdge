@@ -32,32 +32,19 @@ func NewDBSource(repos *repository.Repository) ConfigSource {
 }
 
 func (s *dbConfigSource) Fetch(ctx context.Context, subdomain string) (*tenantConfig, error) {
-	tenant, err := s.repos.Tenant.GetBySubdomain(ctx, subdomain)
+	snapshot, err := s.repos.ReadConfigSnapshot(ctx, subdomain)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrTenantNotFound
 		}
-		return nil, fmt.Errorf("look up tenant %q: %w", subdomain, err)
+		return nil, fmt.Errorf("read tenant snapshot: %w", err)
 	}
-
-	// ListByTenant already filters to active routes and orders by priority;
-	// buildTenantConfig re-sorts anyway so the ordering contract lives in
-	// one place regardless of source (matches toTenantConfig).
-	routes, err := s.repos.Route.ListByTenant(ctx, tenant.ID)
-	if err != nil {
-		return nil, fmt.Errorf("list routes for tenant %s: %w", tenant.ID, err)
+	cfg := buildTenantConfig(snapshot.Tenant, snapshot.Routes, snapshot.Origins)
+	cfg.revision = snapshot.Revision
+	for _, route := range cfg.routes {
+		route.ConfigRevision = snapshot.Revision
 	}
-
-	originsByRoute := make(map[uuid.UUID][]*models.Origin, len(routes))
-	for _, route := range routes {
-		pool, err := s.repos.Route.ListOrigins(ctx, route.ID)
-		if err != nil {
-			return nil, fmt.Errorf("list origins for route %s: %w", route.ID, err)
-		}
-		originsByRoute[route.ID] = pool
-	}
-
-	return buildTenantConfig(tenant, routes, originsByRoute), nil
+	return cfg, nil
 }
 
 // buildTenantConfig assembles the gateway-local tenantConfig and enforces

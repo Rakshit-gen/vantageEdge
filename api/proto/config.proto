@@ -44,6 +44,7 @@ message TenantConfig {
   string subdomain = 2;
   string status = 3;
   repeated RouteConfig routes = 4;
+  int64 revision = 5;
 }
 
 message RouteConfig {

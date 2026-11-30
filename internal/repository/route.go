@@ -69,10 +69,11 @@ func (r *routeRepository) GetByID(ctx context.Context, id uuid.UUID) (*models.Ro
 	return &route, err
 }
 
+const activeRoutesSQL = `SELECT * FROM routes WHERE tenant_id = $1 AND is_active = true ORDER BY priority DESC, id`
+
 func (r *routeRepository) ListByTenant(ctx context.Context, tenantID uuid.UUID) ([]*models.Route, error) {
 	var routes []*models.Route
-	query := `SELECT * FROM routes WHERE tenant_id = $1 AND is_active = true ORDER BY priority DESC`
-	err := r.db.SelectContext(ctx, &routes, query, tenantID)
+	err := r.db.SelectContext(ctx, &routes, activeRoutesSQL, tenantID)
 	return routes, err
 }
 
@@ -104,13 +105,15 @@ func (r *routeRepository) Delete(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+const routeOriginsSQL = `SELECT o.* FROM origins o
+	JOIN route_origins ro ON ro.origin_id = o.id
+	JOIN routes r ON r.id = ro.route_id AND r.tenant_id = o.tenant_id
+	WHERE ro.route_id = $1
+	ORDER BY o.name, o.id`
+
 func (r *routeRepository) ListOrigins(ctx context.Context, routeID uuid.UUID) ([]*models.Origin, error) {
 	var origins []*models.Origin
-	query := `SELECT o.* FROM origins o
-	          JOIN route_origins ro ON ro.origin_id = o.id
-	          WHERE ro.route_id = $1
-	          ORDER BY o.name`
-	err := r.db.SelectContext(ctx, &origins, query, routeID)
+	err := r.db.SelectContext(ctx, &origins, routeOriginsSQL, routeID)
 	return origins, err
 }
 

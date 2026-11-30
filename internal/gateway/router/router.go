@@ -209,7 +209,7 @@ func (g *Gateway) handleRequest(w http.ResponseWriter, r *http.Request) {
 	cacheable := route.CacheEnabled && g.cache != nil && cacheableRequest(r, identity.Method)
 	var cacheKey string
 	if cacheable {
-		cacheKey = middleware.BuildCacheKey(tenantID.String(), route.ID.String(), r.Host,
+		cacheKey = middleware.BuildCacheKey(tenantID.String(), route.ID.String(), fmt.Sprintf("%d:%s", route.ConfigRevision, r.Host),
 			"path+query", r.URL.EscapedPath(), r.URL.RawQuery)
 		if cached, ok := g.cache.Get(ctx, cacheKey); ok {
 			g.writeCachedResponse(w, r.Method, cached)

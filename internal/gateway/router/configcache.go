@@ -32,6 +32,7 @@ var ErrTenantNotFound = fmt.Errorf("tenant not found")
 // authenticator, load balancer) already works with, so this is the only
 // place that deals with the wire format.
 type tenantConfig struct {
+	revision int64
 	tenantID uuid.UUID
 	status   string
 	routes   []*models.Route
@@ -54,6 +55,8 @@ type ConfigCache struct {
 }
 
 const maxStaleConfigAge = 30 * time.Second
+
+var errConfigRevisionRegressed = errors.New("configuration revision regressed")
 
 var errConfigInvalidated = errors.New("configuration invalidated during fetch")
 
@@ -149,6 +152,9 @@ func (c *ConfigCache) get(ctx context.Context, subdomain string) (*tenantConfig,
 		c.mu.Unlock()
 		return nil, fl.err
 	}
+	if entry, ok := c.bySubdomain[subdomain]; err == nil && ok && cfg.revision < entry.config.revision {
+		err = errConfigRevisionRegressed
+	}
 	if err == nil {
 		now := time.Now()
 		c.bySubdomain[subdomain] = configCacheEntry{config: cfg, expiresAt: now.Add(c.ttl), usableUntil: now.Add(c.ttl + maxStaleConfigAge)}
@@ -210,6 +216,7 @@ func toTenantConfig(pb *configpb.TenantConfig) (*tenantConfig, error) {
 
 	cfg := &tenantConfig{
 		tenantID: tenantID,
+		revision: pb.Revision,
 		status:   pb.Status,
 		routes:   make([]*models.Route, 0, len(pb.Routes)),
 		origins:  make(map[uuid.UUID][]*models.Origin, len(pb.Routes)),
@@ -224,6 +231,7 @@ func toTenantConfig(pb *configpb.TenantConfig) (*tenantConfig, error) {
 		cfg.routes = append(cfg.routes, &models.Route{
 			ID:                         routeID,
 			TenantID:                   tenantID,
+			ConfigRevision:             pb.Revision,
 			Name:                       r.Name,
 			PathPattern:                r.PathPattern,
 			Methods:                    models.StringArray(r.Methods),
