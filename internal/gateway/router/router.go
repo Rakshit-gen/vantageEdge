@@ -122,6 +122,9 @@ func recoverMiddleware(log *logger.Logger) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer func() {
 				if err := recover(); err != nil {
+					if err == http.ErrAbortHandler {
+						panic(err)
+					}
 					log.Error().
 						Interface("panic", err).
 						Str("path", r.URL.Path).
@@ -278,10 +281,7 @@ func matchErrorStatus(err error) (int, string) {
 // again, so a transient failure on one origin fails over to another
 // healthy pool member when one exists.
 func (g *Gateway) proxyToOrigin(w http.ResponseWriter, r *http.Request, route *models.Route, pool []*models.Origin, cacheable bool, cacheKey string, tenantID uuid.UUID) int {
-	attempts := route.RetryAttempts + 1
-	if attempts < 1 {
-		attempts = 1
-	}
+	attempts := min(max(route.RetryAttempts, 0), 3) + 1
 	// Only GET/HEAD are safe to retry: retrying a non-idempotent request
 	// (POST/PUT/DELETE) after a network error risks double-applying it at
 	// the origin.
@@ -289,10 +289,17 @@ func (g *Gateway) proxyToOrigin(w http.ResponseWriter, r *http.Request, route *m
 		attempts = 1
 	}
 
+	ctx, cancelBudget := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancelBudget()
+
 	var lastErr error
 	var lastOrigin *models.Origin
 	tried := make(map[uuid.UUID]bool, len(pool))
 	for attempt := 0; attempt < attempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			lastErr = err
+			break
+		}
 		// Retry on a different origin than the ones already tried, so a
 		// failover actually moves off the bad origin. Fall back to the
 		// full pool once every member has failed (better to retry than
@@ -324,7 +331,7 @@ func (g *Gateway) proxyToOrigin(w http.ResponseWriter, r *http.Request, route *m
 		}
 
 		loadbalancer.AddConn(origin.ID)
-		resp, cancel, err := g.proxy.ProxyRequest(r.Context(), r, origin, nil, timeout)
+		resp, cancel, err := g.proxy.ProxyRequest(ctx, r, origin, nil, timeout)
 		if err != nil {
 			loadbalancer.DoneConn(origin.ID)
 			lastErr = err
@@ -332,12 +339,17 @@ func (g *Gateway) proxyToOrigin(w http.ResponseWriter, r *http.Request, route *m
 		}
 
 		if cacheable && shouldStore(r.Method, resp) {
-			g.writeAndCacheResponse(w, resp, route, cacheKey)
+			err = g.writeAndCacheResponse(w, resp, route, cacheKey)
 		} else {
-			g.proxy.WriteResponse(w, resp)
+			err = g.proxy.WriteResponse(w, resp)
 		}
 		cancel()
 		loadbalancer.DoneConn(origin.ID)
+		if err != nil {
+			g.metrics.OriginErrors.WithLabelValues(tenantID.String(), origin.ID.String()).Inc()
+			g.logger.Warn().Err(err).Str("origin_id", origin.ID.String()).Msg("Origin response copy failed")
+			panic(http.ErrAbortHandler)
+		}
 		return resp.StatusCode
 	}
 
@@ -351,22 +363,22 @@ func (g *Gateway) proxyToOrigin(w http.ResponseWriter, r *http.Request, route *m
 	return http.StatusBadGateway
 }
 
-func (g *Gateway) writeAndCacheResponse(w http.ResponseWriter, resp *http.Response, route *models.Route, cacheKey string) {
+func (g *Gateway) writeAndCacheResponse(w http.ResponseWriter, resp *http.Response, route *models.Route, cacheKey string) error {
 	// Read at most one byte past the cache cap. A body larger than that (or
 	// an unbounded one that slipped past cacheableResponse) is not cached
 	// and is streamed through in full — buffered prefix plus the rest of
 	// the wire — so it can never be pulled entirely into memory.
 	prefix, err := io.ReadAll(io.LimitReader(resp.Body, maxCacheableBodyBytes+1))
-	if err != nil || len(prefix) > maxCacheableBodyBytes {
-		if err != nil {
-			g.logger.Warn().Err(err).Msg("Failed to buffer response body for caching")
-		}
+	if err != nil {
+		resp.Body.Close()
+		return err
+	}
+	if len(prefix) > maxCacheableBodyBytes {
 		resp.Body = struct {
 			io.Reader
 			io.Closer
 		}{io.MultiReader(bytes.NewReader(prefix), resp.Body), resp.Body}
-		g.proxy.WriteResponse(w, resp)
-		return
+		return g.proxy.WriteResponse(w, resp)
 	}
 	resp.Body.Close()
 	resp.Body = io.NopCloser(bytes.NewReader(prefix))
@@ -381,7 +393,7 @@ func (g *Gateway) writeAndCacheResponse(w http.ResponseWriter, resp *http.Respon
 		Body:       prefix,
 	}, time.Duration(route.CacheTTLSeconds)*time.Second)
 
-	g.proxy.WriteResponse(w, resp)
+	return g.proxy.WriteResponse(w, resp)
 }
 
 // shouldStore decides whether an origin response goes into the cache. Only
@@ -389,7 +401,7 @@ func (g *Gateway) writeAndCacheResponse(w http.ResponseWriter, resp *http.Respon
 // response has an empty body, so the next GET would be served that empty
 // body as a HIT. A HEAD can still be answered from a stored GET response.
 func shouldStore(method string, resp *http.Response) bool {
-	return method == http.MethodGet && resp.StatusCode == http.StatusOK && cacheableResponse(resp)
+	return method == http.MethodGet && resp.StatusCode == http.StatusOK && resp.ContentLength >= 0 && cacheableResponse(resp)
 }
 
 // Let the origin handle requests that require variant selection, validation,
@@ -415,7 +427,7 @@ func cacheableRequest(r *http.Request, authMethod string) bool {
 // to another caller: anything the origin marked no-store/no-cache/private,
 // anything carrying a Set-Cookie, and event streams (which never end).
 func cacheableResponse(resp *http.Response) bool {
-	if len(resp.Header.Values("Set-Cookie")) != 0 || len(resp.Header.Values("Vary")) != 0 ||
+	if len(resp.Trailer) != 0 || len(resp.Header.Values("Set-Cookie")) != 0 || len(resp.Header.Values("Vary")) != 0 ||
 		len(resp.Header.Values("Content-Encoding")) != 0 || resp.Uncompressed {
 		return false
 	}

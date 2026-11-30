@@ -13,6 +13,7 @@ import (
 	"github.com/vantageedge/backend/internal/models"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
+	"golang.org/x/net/http/httpguts"
 )
 
 type ReverseProxy struct {
@@ -180,20 +181,38 @@ func (rp *ReverseProxy) WriteResponse(w http.ResponseWriter, resp *http.Response
 	// Remove hop-by-hop headers
 	removeHopByHop(w.Header())
 
-	// Write status code
+	// Trailers are only populated after reading the body through EOF.
+	for name := range resp.Trailer {
+		if httpguts.ValidTrailerHeader(name) {
+			w.Header().Add("Trailer", name)
+		}
+	}
+	if len(resp.Trailer) > 0 {
+		w.Header().Del("Content-Length")
+	}
 	w.WriteHeader(resp.StatusCode)
-
 	defer resp.Body.Close()
 
-	// Server-Sent Events (and any body the origin sends without a length)
-	// must reach the caller as they arrive; a plain io.Copy buffers them
-	// until the connection closes, which for an event stream is never.
+	var err error
 	if isStreaming(resp) {
-		return copyAndFlush(w, resp.Body)
+		err = copyAndFlush(w, resp.Body)
+	} else {
+		_, err = io.Copy(w, resp.Body)
 	}
-
-	_, err := io.Copy(w, resp.Body)
-	return err
+	if err != nil {
+		return err
+	}
+	if len(resp.Trailer) > 0 {
+		// Prevent automatic Content-Length for small responses so trailers
+		// discovered at EOF can also be written on HTTP/1.1.
+		_ = http.NewResponseController(w).Flush()
+		for name, values := range resp.Trailer {
+			if httpguts.ValidTrailerHeader(name) {
+				w.Header()[http.TrailerPrefix+name] = values
+			}
+		}
+	}
+	return nil
 }
 
 // isStreaming reports whether a response should be flushed to the client

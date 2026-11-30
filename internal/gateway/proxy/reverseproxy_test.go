@@ -190,3 +190,35 @@ func TestProxyRequestPreservesRequestTarget(t *testing.T) {
 		})
 	}
 }
+
+func TestWriteResponseForwardsTrailers(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Add("Trailer", "Grpc-Status")
+		_, _ = io.WriteString(w, "body")
+		w.Header().Set("Grpc-Status", "0")
+	}))
+	defer origin.Close()
+	rp := NewReverseProxy(time.Second)
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		resp, cancel, err := rp.ProxyRequest(r.Context(), r, &models.Origin{URL: origin.URL}, nil, 0)
+		if err != nil {
+			http.Error(w, "upstream unavailable", http.StatusBadGateway)
+			return
+		}
+		defer cancel()
+		if err := rp.WriteResponse(w, resp); err != nil {
+			t.Errorf("write response: %v", err)
+		}
+	}))
+	defer gateway.Close()
+
+	resp, err := gateway.Client().Get(gateway.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || string(body) != "body" || resp.Trailer.Get("Grpc-Status") != "0" {
+		t.Fatalf("body = %q, trailer = %v, error = %v", body, resp.Trailer, err)
+	}
+}
