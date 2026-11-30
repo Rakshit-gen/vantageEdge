@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/vantageedge/backend/internal/auth"
 	"github.com/vantageedge/backend/internal/auth/apikey"
 	authjwt "github.com/vantageedge/backend/internal/auth/jwt"
 	redispkg "github.com/vantageedge/backend/internal/cache/redis"
@@ -87,9 +88,10 @@ func testJWKSServer(t *testing.T) string {
 }
 
 type testHarness struct {
-	drain   context.CancelFunc
-	repos   *repository.Repository
-	gateway http.Handler
+	drain        context.CancelFunc
+	repos        *repository.Repository
+	credentialDB *database.DB
+	gateway      *Gateway
 }
 
 func newTestHarness(t *testing.T) *testHarness {
@@ -121,6 +123,12 @@ func newTestHarnessWithIngress(t *testing.T, policy *ingress.Policy) *testHarnes
 	t.Cleanup(func() { redisClient.Close() })
 
 	repos := repository.New(db)
+	credentialDB, err := database.Open(dbCfg, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = credentialDB.Close() })
+	credentials := repository.New(credentialDB)
 
 	jwksURL := testJWKSServer(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -129,7 +137,7 @@ func newTestHarnessWithIngress(t *testing.T, policy *ingress.Policy) *testHarnes
 	if err != nil {
 		t.Fatalf("failed to build JWT validator: %v", err)
 	}
-	authenticator := middleware.NewAuthenticator(jwtValidator, apikey.NewValidator(repos), repos.User)
+	authenticator := middleware.NewCachedAuthenticator(jwtValidator, apikey.NewCachedValidator(credentials), credentials.User)
 
 	// The gateway no longer reads route/origin config from Postgres
 	// directly — it calls the control plane's gRPC ConfigService, so the
@@ -174,9 +182,10 @@ func newTestHarnessWithIngress(t *testing.T, policy *ingress.Policy) *testHarnes
 	}
 
 	return &testHarness{
-		drain:   drain,
-		repos:   repos,
-		gateway: New(cfg, repos, deps, log),
+		drain:        drain,
+		repos:        repos,
+		credentialDB: credentialDB,
+		gateway:      New(cfg, repos, deps, log),
 	}
 }
 
@@ -598,5 +607,67 @@ func TestIntegration_RequestedSSEUsesStreamBudgetAndDrains(t *testing.T) {
 	}
 	if ctx.Err() != nil {
 		t.Fatalf("stream did not drain before the test deadline: %v", ctx.Err())
+	}
+}
+
+func TestIntegration_CachedRevocationAndCredentialPoolFailure(t *testing.T) {
+	primary := newTestHarness(t)
+	replicas := []*testHarness{primary, newTestHarness(t), newTestHarness(t)}
+	unavailable := newTestHarness(t)
+	origin := fakeOrigin(t, "authorized")
+	route := &models.Route{Name: "protected", PathPattern: "/protected", AuthMode: "apikey_required",
+		Methods: models.StringArray{"GET"}}
+	subdomain := primary.seedTenantWithRoute(t, route, origin.URL)
+
+	createKey := func() (string, uuid.UUID) {
+		t.Helper()
+		secret := uuid.NewString()
+		hash := sha256.Sum256([]byte(secret))
+		key := &models.APIKey{TenantID: route.TenantID, Name: "fixture", KeyPrefix: "fixture",
+			KeyHash: fmt.Sprintf("%x", hash), IsActive: true}
+		if err := primary.repos.APIKey.Create(t.Context(), key); err != nil {
+			t.Fatal(err)
+		}
+		return secret, key.ID
+	}
+	request := func(h *testHarness, secret string) int {
+		req := httptest.NewRequest(http.MethodGet, "/protected", nil)
+		req.Host = subdomain + ".vantageedge.test"
+		req.Header.Set("X-API-Key", secret)
+		rec := httptest.NewRecorder()
+		h.gateway.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	revoked, id := createKey()
+	healthy, _ := createKey()
+	for i, replica := range replicas {
+		if got := request(replica, revoked); got != http.StatusOK {
+			t.Fatalf("replica %d could not warm revocable key: %d", i, got)
+		}
+	}
+	if got := request(unavailable, healthy); got != http.StatusOK {
+		t.Fatalf("could not warm healthy key: %d", got)
+	}
+	if err := primary.repos.APIKey.Delete(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(auth.CredentialFreshness)
+	if err := unavailable.credentialDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := request(unavailable, healthy); got != http.StatusOK {
+		t.Fatalf("warm key during credential pool failure returned %d", got)
+	}
+	if got := request(unavailable, "uncached"); got != http.StatusServiceUnavailable {
+		t.Fatalf("cold lookup during credential pool failure returned %d", got)
+	}
+	time.Sleep(time.Until(deadline))
+	for i, replica := range replicas {
+		if got := request(replica, revoked); got != http.StatusUnauthorized {
+			t.Fatalf("replica %d returned %d after revocation deadline", i, got)
+		}
+	}
+	if got := request(unavailable, healthy); got != http.StatusServiceUnavailable {
+		t.Fatalf("expired key during credential pool failure returned %d", got)
 	}
 }
