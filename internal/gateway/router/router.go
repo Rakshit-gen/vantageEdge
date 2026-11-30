@@ -439,6 +439,7 @@ func (g *Gateway) proxyToOrigin(w http.ResponseWriter, r *http.Request, route *m
 		}
 
 		loadbalancer.AddConn(origin.ID)
+		requested := time.Now()
 		resp, cancel, err := g.proxy.ProxyRequest(ctx, r, origin, rewrite, timeout)
 		if err != nil {
 			loadbalancer.DoneConn(origin.ID)
@@ -446,8 +447,9 @@ func (g *Gateway) proxyToOrigin(w http.ResponseWriter, r *http.Request, route *m
 			continue
 		}
 
+		received := time.Now()
 		if cacheable && shouldStore(r.Method, resp) {
-			err = g.writeAndCacheResponse(w, resp, route, cacheKey)
+			err = g.writeAndCacheResponse(w, resp, route, cacheKey, requested, received)
 		} else {
 			err = g.proxy.WriteResponse(w, resp)
 		}
@@ -471,9 +473,8 @@ func (g *Gateway) proxyToOrigin(w http.ResponseWriter, r *http.Request, route *m
 	return http.StatusBadGateway
 }
 
-func (g *Gateway) writeAndCacheResponse(w http.ResponseWriter, resp *http.Response, route *models.Route, cacheKey string) error {
-	received := time.Now()
-	freshness, initialAge := cacheFreshness(resp.Header, time.Duration(route.CacheTTLSeconds)*time.Second, received)
+func (g *Gateway) writeAndCacheResponse(w http.ResponseWriter, resp *http.Response, route *models.Route, cacheKey string, requested, received time.Time) error {
+	freshness, initialAge := cacheFreshness(resp.Header, time.Duration(route.CacheTTLSeconds)*time.Second, requested, received)
 	if freshness <= 0 || resp.ContentLength > maxCacheableBodyBytes {
 		return g.proxy.WriteResponse(w, resp)
 	}

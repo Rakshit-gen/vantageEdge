@@ -21,10 +21,23 @@ func TestCacheFreshness(t *testing.T) {
 		{"expired", http.Header{"Cache-Control": {"s-maxage=0"}}, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			remaining, age := cacheFreshness(tc.header, time.Minute, now)
+			remaining, age := cacheFreshness(tc.header, time.Minute, now, now)
 			if remaining != tc.remaining*time.Second || age != tc.age*time.Second {
 				t.Fatalf("remaining=%v age=%v", remaining, age)
 			}
 		})
+	}
+}
+
+func TestCacheFreshnessIncludesOriginResponseDelay(t *testing.T) {
+	received := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	header := http.Header{
+		"Cache-Control": {"s-maxage=10"},
+		"Age":           {"8"},
+		"Date":          {received.Add(-time.Second).Format(http.TimeFormat)},
+	}
+	remaining, age := cacheFreshness(header, time.Minute, received.Add(-3*time.Second), received)
+	if remaining != 0 || age != 11*time.Second {
+		t.Fatalf("remaining=%v age=%v, want an expired response with age 11s", remaining, age)
 	}
 }

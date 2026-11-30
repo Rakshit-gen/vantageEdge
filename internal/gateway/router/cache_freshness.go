@@ -9,7 +9,7 @@ import (
 
 // cacheFreshness applies the route's cap and the origin's shared-cache
 // freshness lifetime. Unknown or invalid age data bypasses insertion.
-func cacheFreshness(header http.Header, limit time.Duration, received time.Time) (remaining, age time.Duration) {
+func cacheFreshness(header http.Header, limit time.Duration, requested, received time.Time) (remaining, age time.Duration) {
 	if limit <= 0 {
 		return 0, 0
 	}
@@ -23,6 +23,7 @@ func cacheFreshness(header http.Header, limit time.Duration, received time.Time)
 		}
 		age = n
 	}
+	age += max(received.Sub(requested), 0)
 	date := received
 	if raw := header.Get("Date"); raw != "" {
 		var err error
