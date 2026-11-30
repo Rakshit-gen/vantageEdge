@@ -3,6 +3,7 @@ package router
 import (
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -19,11 +20,32 @@ func TestCacheableResponse(t *testing.T) {
 		{"private", http.Header{"Cache-Control": {"private, max-age=60"}}, false},
 		{"set-cookie", http.Header{"Set-Cookie": {"session=abc"}}, false},
 		{"event stream", http.Header{"Content-Type": {"text/event-stream"}}, false},
+		{"vary", http.Header{"Vary": {"Accept-Language"}}, false},
+		{"gzip", http.Header{"Content-Encoding": {"gzip"}}, false},
+		{"multiple cache-control fields", http.Header{"Cache-Control": {"max-age=60", "no-store"}}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := cacheableResponse(&http.Response{Header: tt.header}); got != tt.want {
 				t.Errorf("cacheableResponse(%v) = %v, want %v", tt.header, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCacheBypassesCredentialsAndConditions(t *testing.T) {
+	for _, name := range []string{"Authorization", "X-API-Key", "Cookie", "If-None-Match", "Range", "Cache-Control"} {
+		t.Run(name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "/", nil)
+			if !cacheableRequest(r, "public") {
+				t.Fatal("plain public request should be eligible")
+			}
+			if cacheableRequest(r, "jwt") {
+				t.Fatal("authenticated request should bypass")
+			}
+			r.Header.Set(name, "value")
+			if cacheableRequest(r, "public") {
+				t.Fatal("request header should bypass")
 			}
 		})
 	}

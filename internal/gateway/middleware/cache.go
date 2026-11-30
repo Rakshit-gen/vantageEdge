@@ -150,8 +150,8 @@ func (s *RedisStore) Set(ctx context.Context, key string, data []byte, ttl time.
 func BuildCacheKey(tenantID, routeID, identityKey, pattern, path, query string) string {
 	switch pattern {
 	case "path":
-		return fmt.Sprintf("resp:%s:%s:%s:%s", tenantID, routeID, identityKey, path)
+		return fmt.Sprintf("resp:v2:%s:%s:%q:%s", tenantID, routeID, identityKey, path)
 	default: // "path+query" and any unrecognized pattern default to the safer choice
-		return fmt.Sprintf("resp:%s:%s:%s:%s?%s", tenantID, routeID, identityKey, path, query)
+		return fmt.Sprintf("resp:v2:%s:%s:%q:%s?%s", tenantID, routeID, identityKey, path, query)
 	}
 }

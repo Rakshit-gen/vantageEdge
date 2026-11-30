@@ -197,13 +197,13 @@ func (g *Gateway) handleRequest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	cacheable := route.CacheEnabled && (r.Method == http.MethodGet || r.Method == http.MethodHead)
+	cacheable := route.CacheEnabled && g.cache != nil && cacheableRequest(r, identity.Method)
 	var cacheKey string
 	if cacheable {
-		cacheKey = middleware.BuildCacheKey(tenantID.String(), route.ID.String(), identity.CacheIdentityKey(),
-			route.CacheKeyPattern, r.URL.EscapedPath(), r.URL.RawQuery)
+		cacheKey = middleware.BuildCacheKey(tenantID.String(), route.ID.String(), r.Host,
+			"path+query", r.URL.EscapedPath(), r.URL.RawQuery)
 		if cached, ok := g.cache.Get(ctx, cacheKey); ok {
-			g.writeCachedResponse(w, cached)
+			g.writeCachedResponse(w, r.Method, cached)
 			g.metrics.CacheResults.WithLabelValues(tenantID.String(), route.ID.String(), "hit").Inc()
 			g.observe(tenantID, route, r, cached.StatusCode, time.Since(start))
 			g.logRequest(tenantID, &route.ID, r, cached.StatusCode, time.Since(start), true, false, identity.Method)
@@ -383,23 +383,43 @@ func shouldStore(method string, resp *http.Response) bool {
 	return method == http.MethodGet && resp.StatusCode == http.StatusOK && cacheableResponse(resp)
 }
 
+// Let the origin handle requests that require variant selection, validation,
+// partial responses or identity-specific handling.
+func cacheableRequest(r *http.Request, authMethod string) bool {
+	if authMethod != "public" || (r.Method != http.MethodGet && r.Method != http.MethodHead) ||
+		r.ContentLength != 0 || r.URL.ForceQuery {
+		return false
+	}
+	for _, header := range []string{
+		"Authorization", "Proxy-Authorization", "X-API-Key", "Cookie",
+		"Range", "If-Range", "If-Match", "If-None-Match",
+		"If-Modified-Since", "If-Unmodified-Since", "Cache-Control", "Pragma",
+	} {
+		if len(r.Header.Values(header)) != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // cacheableResponse rejects responses that must not be stored or replayed
 // to another caller: anything the origin marked no-store/no-cache/private,
 // anything carrying a Set-Cookie, and event streams (which never end).
 func cacheableResponse(resp *http.Response) bool {
-	if resp.Header.Get("Set-Cookie") != "" {
+	if len(resp.Header.Values("Set-Cookie")) != 0 || len(resp.Header.Values("Vary")) != 0 ||
+		len(resp.Header.Values("Content-Encoding")) != 0 || resp.Uncompressed {
 		return false
 	}
 	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 		return false
 	}
-	cc := strings.ToLower(resp.Header.Get("Cache-Control"))
+	cc := strings.ToLower(strings.Join(resp.Header.Values("Cache-Control"), ","))
 	return !strings.Contains(cc, "no-store") &&
 		!strings.Contains(cc, "no-cache") &&
 		!strings.Contains(cc, "private")
 }
 
-func (g *Gateway) writeCachedResponse(w http.ResponseWriter, cached *middleware.CachedResponse) {
+func (g *Gateway) writeCachedResponse(w http.ResponseWriter, method string, cached *middleware.CachedResponse) {
 	for k, values := range cached.Header {
 		for _, v := range values {
 			w.Header().Add(k, v)
@@ -407,7 +427,9 @@ func (g *Gateway) writeCachedResponse(w http.ResponseWriter, cached *middleware.
 	}
 	w.Header().Set("X-Cache", "HIT")
 	w.WriteHeader(cached.StatusCode)
-	w.Write(cached.Body)
+	if method != http.MethodHead {
+		w.Write(cached.Body)
+	}
 }
 
 func (g *Gateway) checkRateLimit(ctx context.Context, r *http.Request, route *models.Route, tenantID uuid.UUID, identity middleware.Identity) (status int, retryAfter time.Duration) {
