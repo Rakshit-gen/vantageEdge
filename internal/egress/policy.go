@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -101,25 +102,56 @@ type guardedTransport struct {
 	transport *http.Transport
 }
 
-func (g guardedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	u := req.URL
-	if (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Hostname() == "" || u.Opaque != "" {
-		return nil, errors.New("upstream URL rejected by egress policy")
+var ErrInvalidOriginURL = errors.New("origin URL must be an absolute HTTP or HTTPS URL without user information or a fragment")
+
+// ValidateOriginURL checks syntax without triggering DNS queries or outbound
+// connections in the administrative request path.
+func ValidateOriginURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || !validOriginURL(u) {
+		return ErrInvalidOriginURL
 	}
-	if u.Port() != "" && !g.policy.ports[u.Port()] {
+	return nil
+}
+
+func validOriginURL(u *url.URL) bool {
+	if (u.Scheme != "http" && u.Scheme != "https") || u.User != nil ||
+		u.Hostname() == "" || u.Opaque != "" || u.Fragment != "" || strings.HasSuffix(u.Host, ":") {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.ParseUint(port, 10, 16)
+		return err == nil && n > 0 && strconv.FormatUint(n, 10) == port
+	}
+	return true
+}
+
+func (g guardedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if !validOriginURL(req.URL) {
+		return nil, ErrInvalidOriginURL
+	}
+	if port := req.URL.Port(); port != "" && !g.policy.ports[port] {
 		return nil, errors.New("upstream port rejected by egress policy")
 	}
 	return g.transport.RoundTrip(req)
 }
 
 func (p *Policy) dial(ctx context.Context, network, target string) (net.Conn, error) {
+	dialer := net.Dialer{KeepAlive: 30 * time.Second}
+	return p.dialResolved(ctx, network, target, net.DefaultResolver.LookupNetIP, dialer.DialContext)
+}
+
+func (p *Policy) dialResolved(ctx context.Context, network, target string,
+	lookup func(context.Context, string, string) ([]netip.Addr, error),
+	dial func(context.Context, string, string) (net.Conn, error),
+) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(target)
 	if err != nil || !p.ports[port] {
 		return nil, errors.New("upstream dial address rejected by egress policy")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	addresses, err := lookup(ctx, "ip", host)
 	if err != nil {
 		return nil, err
 	}
@@ -129,10 +161,9 @@ func (p *Policy) dial(ctx context.Context, network, target string) (net.Conn, er
 			return nil, errors.New("upstream address rejected by egress policy")
 		}
 	}
-	dialer := net.Dialer{KeepAlive: 30 * time.Second}
 	var dialErr error = errors.New("upstream has no usable addresses")
 	for _, addr := range addresses {
-		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(addr.Unmap().String(), port))
+		conn, err := dial(ctx, network, net.JoinHostPort(addr.Unmap().String(), port))
 		if err == nil {
 			return conn, nil
 		}

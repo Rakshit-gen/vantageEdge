@@ -1,6 +1,8 @@
 package egress
 
 import (
+	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -50,5 +52,52 @@ func TestProductionTransportDoesNotReachLoopback(t *testing.T) {
 	if err == nil {
 		resp.Body.Close()
 		t.Fatal("loopback request was admitted")
+	}
+}
+
+func TestDialValidatesAllAnswersAndUsesNumericAddress(t *testing.T) {
+	p, err := New("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	public := netip.MustParseAddr("1.1.1.1")
+	private := netip.MustParseAddr("10.0.0.10")
+	dialErr := errors.New("test stops before opening a socket")
+	for _, tc := range []struct {
+		answers  []netip.Addr
+		wantDial bool
+	}{
+		{[]netip.Addr{public, private}, false},
+		{[]netip.Addr{public}, true},
+		{[]netip.Addr{private}, false},
+	} {
+		lookups, calls := 0, 0
+		_, err := p.dialResolved(context.Background(), "tcp", "fixture.example:443",
+			func(_ context.Context, _, _ string) ([]netip.Addr, error) {
+				lookups++
+				return tc.answers, nil
+			}, func(_ context.Context, _, address string) (net.Conn, error) {
+				calls++
+				if address != "1.1.1.1:443" {
+					t.Errorf("dialed address %q", address)
+				}
+				return nil, dialErr
+			})
+		if lookups != 1 || (calls == 1) != tc.wantDial || err == nil {
+			t.Fatalf("answers=%v lookups=%d dials=%d err=%v", tc.answers, lookups, calls, err)
+		}
+	}
+}
+
+func TestValidateOriginURL(t *testing.T) {
+	for url, want := range map[string]bool{
+		"https://example.test/v1": true, "http://[::1]:8080/base": true,
+		"/relative": false, "ftp://example.test": false, "https://name@example.test": false,
+		"https://example.test/#fragment": false, "https://example.test:": false,
+		"https://example.test:65536": false,
+	} {
+		if err := ValidateOriginURL(url); (err == nil) != want {
+			t.Errorf("%q: got %v, want valid=%v", url, err, want)
+		}
 	}
 }

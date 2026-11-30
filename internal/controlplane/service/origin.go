@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/vantageedge/backend/internal/egress"
 	"github.com/vantageedge/backend/internal/eventbus"
 	"github.com/vantageedge/backend/internal/models"
 	"github.com/vantageedge/backend/internal/repository"
@@ -54,6 +55,9 @@ func NewOriginService(repos *repository.Repository, hub *eventbus.Hub, log *logg
 }
 
 func (s *originService) CreateOrigin(ctx context.Context, req *CreateOriginRequest) (*models.Origin, error) {
+	if err := egress.ValidateOriginURL(req.URL); err != nil {
+		return nil, err
+	}
 	origin := &models.Origin{
 		TenantID:            req.TenantID,
 		Name:                req.Name,
@@ -95,6 +99,9 @@ func (s *originService) UpdateOrigin(ctx context.Context, id uuid.UUID, req *Upd
 		origin.Name = *req.Name
 	}
 	if req.URL != nil {
+		if err := egress.ValidateOriginURL(*req.URL); err != nil {
+			return nil, err
+		}
 		origin.URL = *req.URL
 	}
 	if req.HealthCheckPath != nil {

@@ -2,12 +2,14 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	cpmiddleware "github.com/vantageedge/backend/internal/controlplane/middleware"
 	"github.com/vantageedge/backend/internal/controlplane/service"
+	"github.com/vantageedge/backend/internal/egress"
 	"github.com/vantageedge/backend/pkg/logger"
 )
 
@@ -145,6 +147,10 @@ func (h *Handlers) CreateOrigin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	origin, err := h.service.Origin.CreateOrigin(r.Context(), &req)
+	if errors.Is(err, egress.ErrInvalidOriginURL) {
+		h.respondError(w, http.StatusBadRequest, egress.ErrInvalidOriginURL.Error())
+		return
+	}
 	if err != nil {
 		h.logger.Error().Err(err).Msg("Failed to create origin")
 		h.respondError(w, http.StatusInternalServerError, "Failed to create origin")
@@ -212,6 +218,10 @@ func (h *Handlers) UpdateOrigin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	origin, err := h.service.Origin.UpdateOrigin(r.Context(), id, &req)
+	if errors.Is(err, egress.ErrInvalidOriginURL) {
+		h.respondError(w, http.StatusBadRequest, egress.ErrInvalidOriginURL.Error())
+		return
+	}
 	if err != nil {
 		h.logger.Error().Err(err).Str("id", id.String()).Msg("Failed to update origin")
 		h.respondError(w, http.StatusInternalServerError, "Failed to update origin")
