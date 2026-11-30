@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/vantageedge/backend/api/proto/configpb"
 	"github.com/vantageedge/backend/internal/gateway/configclient"
+	"github.com/vantageedge/backend/internal/models"
 	"github.com/vantageedge/backend/pkg/logger"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -202,8 +203,8 @@ func TestConfigCache_ServesStaleWhenRefetchFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected the expired-but-cached config to be served on refetch failure, got error: %v", err)
 	}
-	if got != good {
-		t.Fatal("expected the previously-cached config, got a different value")
+	if got.tenantID != good.tenantID || !got.stale || good.stale {
+		t.Fatal("expected a stale view of the previously cached configuration")
 	}
 }
 
@@ -331,5 +332,31 @@ func TestMalformedConfigCannotRemoveHigherPriorityRoute(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("malformed configuration accepted")
+	}
+}
+
+func TestStalePolicyOnlyServesPublicUnmeteredReads(t *testing.T) {
+	for _, tc := range []struct {
+		mode, method string
+		metered      bool
+		allow        bool
+	}{
+		{"public", "GET", false, true},
+		{"public", "HEAD", false, true},
+		{"public", "POST", false, false},
+		{"public", "GET", true, false},
+		{"jwt_required", "GET", false, false},
+		{"apikey_required", "GET", false, false},
+	} {
+		cache := NewConfigCache(&countingSource{err: errors.New("unavailable")}, time.Second)
+		now := time.Now()
+		cfg := &tenantConfig{tenantID: uuid.New(), status: "active", routes: []*models.Route{{
+			PathPattern: "/*", AuthMode: tc.mode, RateLimitEnabled: tc.metered,
+		}}}
+		cache.bySubdomain["acme"] = configCacheEntry{config: cfg, expiresAt: now.Add(-time.Second), usableUntil: now.Add(time.Second)}
+		_, _, _, err := cache.Match(context.Background(), "acme", "/", tc.method)
+		if tc.allow && err != nil || !tc.allow && !errors.Is(err, errStalePolicy) {
+			t.Errorf("%+v: got %v", tc, err)
+		}
 	}
 }

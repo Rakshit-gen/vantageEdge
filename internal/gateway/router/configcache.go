@@ -32,6 +32,7 @@ var ErrTenantNotFound = fmt.Errorf("tenant not found")
 // authenticator, load balancer) already works with, so this is the only
 // place that deals with the wire format.
 type tenantConfig struct {
+	stale    bool
 	revision int64
 	tenantID uuid.UUID
 	status   string
@@ -54,7 +55,14 @@ type ConfigCache struct {
 	inflight               map[string]*cfgFetch // subdomain -> in-progress fetch, for single-flighting
 }
 
-const maxStaleConfigAge = 30 * time.Second
+const (
+	maxStaleConfigAge          = 30 * time.Second
+	maxCachedTenants           = 1024
+	maxConcurrentConfigFetches = 64
+)
+
+var errConfigCapacity = errors.New("configuration fetch capacity exhausted")
+var errStalePolicy = errors.New("route requires fresh configuration")
 
 var errConfigRevisionRegressed = errors.New("configuration revision regressed")
 
@@ -130,6 +138,10 @@ func (c *ConfigCache) get(ctx context.Context, subdomain string) (*tenantConfig,
 			return nil, ctx.Err()
 		}
 	}
+	if len(c.inflight) >= maxConcurrentConfigFetches {
+		c.mu.Unlock()
+		return c.resultOrStale(subdomain, &cfgFetch{err: errConfigCapacity})
+	}
 	fl := &cfgFetch{done: make(chan struct{})}
 	c.inflight[subdomain] = fl
 	generation := c.invalidationGeneration
@@ -157,6 +169,22 @@ func (c *ConfigCache) get(ctx context.Context, subdomain string) (*tenantConfig,
 	}
 	if err == nil {
 		now := time.Now()
+		if previous, exists := c.bySubdomain[subdomain]; exists {
+			if previous.config.tenantID != cfg.tenantID {
+				delete(c.subdomainByTID, previous.config.tenantID.String())
+			}
+		} else if len(c.bySubdomain) >= maxCachedTenants {
+			var victim string
+			var expires time.Time
+			for name, entry := range c.bySubdomain {
+				if expires.IsZero() || entry.usableUntil.Before(expires) {
+					victim, expires = name, entry.usableUntil
+				}
+			}
+			entry := c.bySubdomain[victim]
+			delete(c.subdomainByTID, entry.config.tenantID.String())
+			delete(c.bySubdomain, victim)
+		}
 		c.bySubdomain[subdomain] = configCacheEntry{config: cfg, expiresAt: now.Add(c.ttl), usableUntil: now.Add(c.ttl + maxStaleConfigAge)}
 		c.subdomainByTID[cfg.tenantID.String()] = subdomain
 	} else if errors.Is(err, ErrTenantNotFound) {
@@ -184,7 +212,9 @@ func (c *ConfigCache) resultOrStale(subdomain string, fl *cfgFetch) (*tenantConf
 	entry, ok := c.bySubdomain[subdomain]
 	c.mu.RUnlock()
 	if ok && !errors.Is(fl.err, ErrTenantNotFound) && !errors.Is(fl.err, errConfigInvalidated) && time.Now().Before(entry.usableUntil) {
-		return entry.config, nil
+		stale := *entry.config
+		stale.stale = true
+		return &stale, nil
 	}
 	return nil, fl.err
 }
@@ -202,6 +232,10 @@ func (c *ConfigCache) Match(ctx context.Context, subdomain, path, method string)
 
 	for _, route := range cfg.routes {
 		if MatchMethod(route.Methods, method) && MatchPath(route.PathPattern, path) {
+			if cfg.stale && ((method != "GET" && method != "HEAD") ||
+				route.AuthMode != "public" || route.RateLimitEnabled || len(route.RequiredScopes) != 0) {
+				return nil, nil, cfg.tenantID, errStalePolicy
+			}
 			return route, cfg.origins[route.ID], cfg.tenantID, nil
 		}
 	}
