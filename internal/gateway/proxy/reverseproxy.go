@@ -145,6 +145,13 @@ func (rp *ReverseProxy) ProxyRequest(
 	return resp, cancel, nil
 }
 
+// SanitizedResponseHeaders copies response headers suitable for forwarding.
+func SanitizedResponseHeaders(source http.Header) http.Header {
+	header := source.Clone()
+	removeHopByHop(header)
+	return header
+}
+
 // WriteResponse writes a proxied response back to the client
 func (rp *ReverseProxy) WriteResponse(w http.ResponseWriter, resp *http.Response) error {
 	// Copy headers

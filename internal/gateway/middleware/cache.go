@@ -27,6 +27,9 @@ type CachedResponse struct {
 	StatusCode int                 `json:"status_code"`
 	Header     map[string][]string `json:"header"`
 	Body       []byte              `json:"body"`
+	ReceivedAt time.Time           `json:"received_at"`
+	ExpiresAt  time.Time           `json:"expires_at"`
+	InitialAge time.Duration       `json:"initial_age"`
 }
 
 // byteStore is the minimal storage interface both cache backends satisfy.
@@ -53,7 +56,7 @@ func (c *ResponseCache) Get(ctx context.Context, key string) (*CachedResponse, b
 		return nil, false
 	}
 	var resp CachedResponse
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := json.Unmarshal(raw, &resp); err != nil || (!resp.ExpiresAt.IsZero() && !time.Now().Before(resp.ExpiresAt)) {
 		return nil, false
 	}
 	return &resp, true
@@ -150,8 +153,8 @@ func (s *RedisStore) Set(ctx context.Context, key string, data []byte, ttl time.
 func BuildCacheKey(tenantID, routeID, identityKey, pattern, path, query string) string {
 	switch pattern {
 	case "path":
-		return fmt.Sprintf("resp:v2:%s:%s:%q:%s", tenantID, routeID, identityKey, path)
+		return fmt.Sprintf("resp:v3:%s:%s:%q:%s", tenantID, routeID, identityKey, path)
 	default: // "path+query" and any unrecognized pattern default to the safer choice
-		return fmt.Sprintf("resp:v2:%s:%s:%q:%s?%s", tenantID, routeID, identityKey, path, query)
+		return fmt.Sprintf("resp:v3:%s:%s:%q:%s?%s", tenantID, routeID, identityKey, path, query)
 	}
 }

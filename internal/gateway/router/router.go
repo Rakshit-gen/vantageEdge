@@ -375,6 +375,12 @@ func (g *Gateway) proxyToOrigin(w http.ResponseWriter, r *http.Request, route *m
 }
 
 func (g *Gateway) writeAndCacheResponse(w http.ResponseWriter, resp *http.Response, route *models.Route, cacheKey string) error {
+	received := time.Now()
+	freshness, initialAge := cacheFreshness(resp.Header, time.Duration(route.CacheTTLSeconds)*time.Second, received)
+	if freshness <= 0 || resp.ContentLength > maxCacheableBodyBytes {
+		return g.proxy.WriteResponse(w, resp)
+	}
+
 	// Read at most one byte past the cache cap. A body larger than that (or
 	// an unbounded one that slipped past cacheableResponse) is not cached
 	// and is streamed through in full — buffered prefix plus the rest of
@@ -394,15 +400,20 @@ func (g *Gateway) writeAndCacheResponse(w http.ResponseWriter, resp *http.Respon
 	resp.Body.Close()
 	resp.Body = io.NopCloser(bytes.NewReader(prefix))
 
-	header := make(map[string][]string, len(resp.Header))
-	for k, v := range resp.Header {
-		header[k] = v
+	if ttl := freshness - time.Since(received); ttl > 0 && len(resp.Trailer) == 0 {
+		header := proxy.SanitizedResponseHeaders(resp.Header)
+		if header.Get("Date") == "" {
+			header.Set("Date", received.UTC().Format(http.TimeFormat))
+		}
+		g.cache.Set(context.Background(), cacheKey, &middleware.CachedResponse{
+			StatusCode: resp.StatusCode,
+			Header:     header,
+			Body:       prefix,
+			ReceivedAt: received,
+			ExpiresAt:  received.Add(freshness),
+			InitialAge: initialAge,
+		}, ttl)
 	}
-	g.cache.Set(context.Background(), cacheKey, &middleware.CachedResponse{
-		StatusCode: resp.StatusCode,
-		Header:     header,
-		Body:       prefix,
-	}, time.Duration(route.CacheTTLSeconds)*time.Second)
 
 	return g.proxy.WriteResponse(w, resp)
 }
@@ -457,6 +468,8 @@ func (g *Gateway) writeCachedResponse(w http.ResponseWriter, method string, cach
 			w.Header().Add(k, v)
 		}
 	}
+	age := cached.InitialAge + max(time.Since(cached.ReceivedAt), 0)
+	w.Header().Set("Age", strconv.FormatInt(min(int64(age/time.Second), 1<<31), 10))
 	w.Header().Set("X-Cache", "HIT")
 	w.WriteHeader(cached.StatusCode)
 	if method != http.MethodHead {
