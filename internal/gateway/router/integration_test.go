@@ -19,6 +19,7 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
@@ -319,5 +320,71 @@ func TestIntegration_OriginPool_DistributesAcrossOrigins(t *testing.T) {
 	}
 	if !seenA || !seenB {
 		t.Fatalf("expected requests to be distributed across both pool members within 40 tries, saw A=%v B=%v", seenA, seenB)
+	}
+}
+
+func TestIntegration_DistributedFeedConvergesThreeGatewayCaches(t *testing.T) {
+	h := newTestHarness(t)
+	origin := fakeOrigin(t, "active")
+	route := &models.Route{Name: "feed", PathPattern: "/*", Methods: models.StringArray{"GET"}, AuthMode: "public"}
+	subdomain := h.seedTenantWithRoute(t, route, origin.URL)
+	ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	log := logger.New("error", "json")
+	addresses := make([]string, 2)
+	for i := range addresses {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := grpc.NewServer()
+		control := grpcserver.NewConfigServer(h.repos, eventbus.NewHub(), log)
+		configpb.RegisterConfigServiceServer(server, control)
+		go server.Serve(listener)
+		defer server.Stop()
+		go control.Reconcile(ctx, 25*time.Millisecond)
+		addresses[i] = listener.Addr().String()
+	}
+
+	caches := make([]*ConfigCache, 3)
+	for i := range caches {
+		client, err := configclient.NewClient(addresses[i%len(addresses)], log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		cache := NewConfigCache(NewGRPCSource(client), time.Hour)
+		caches[i] = cache
+		if _, _, _, err := cache.Match(ctx, subdomain, "/", "GET"); err != nil {
+			t.Fatal(err)
+		}
+		go client.WatchInvalidations(ctx, cache.Invalidate)
+	}
+
+	// Issue the change through PostgreSQL, bypassing both processes' local
+	// event hubs. It must be delivered from the durable feed.
+	tenant, err := h.repos.Tenant.GetBySubdomain(ctx, subdomain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenant.Status = "suspended"
+	if err := h.repos.Tenant.Update(ctx, tenant); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		suspended := 0
+		for _, cache := range caches {
+			if _, _, _, err := cache.Match(ctx, subdomain, "/", "GET"); errors.Is(err, ErrTenantSuspended) {
+				suspended++
+			}
+		}
+		if suspended == len(caches) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("only %d of %d caches converged", suspended, len(caches))
+		case <-time.After(20 * time.Millisecond):
+		}
 	}
 }

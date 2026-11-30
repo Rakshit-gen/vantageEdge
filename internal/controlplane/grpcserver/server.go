@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 
 	"github.com/vantageedge/backend/api/proto/configpb"
 	"github.com/vantageedge/backend/internal/eventbus"
@@ -53,6 +54,31 @@ func (s *ConfigServer) GetTenantConfig(ctx context.Context, req *configpb.GetTen
 		Routes:    pbRoutes,
 		Revision:  snapshot.Revision,
 	}, nil
+}
+
+// Reconcile polls once per control-plane process and broadcasts tenant hints.
+func (s *ConfigServer) Reconcile(ctx context.Context, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	var cursor int64
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			readCtx, cancel := context.WithTimeout(ctx, interval)
+			changes, err := s.repos.ConfigChanges(readCtx, cursor)
+			cancel()
+			if err != nil {
+				s.logger.Warn().Err(err).Msg("Configuration change reconciliation failed")
+				continue
+			}
+			for _, change := range changes {
+				s.hub.Publish(change.TenantID.String())
+				cursor = change.Revision
+			}
+		}
+	}
 }
 
 func (s *ConfigServer) StreamConfigUpdates(_ *configpb.StreamConfigUpdatesRequest, stream configpb.ConfigService_StreamConfigUpdatesServer) error {

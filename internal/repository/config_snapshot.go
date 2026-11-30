@@ -31,7 +31,7 @@ func (r *Repository) ReadConfigSnapshot(ctx context.Context, subdomain string) (
 		return nil, fmt.Errorf("read tenant: %w", err)
 	}
 	snapshot.Tenant = &tenant
-	if err := tx.GetContext(ctx, &snapshot.Revision, "SELECT revision FROM config_revision WHERE singleton"); err != nil {
+	if err := tx.GetContext(ctx, &snapshot.Revision, "SELECT revision FROM tenant_config_feed WHERE tenant_id = $1", tenant.ID); err != nil {
 		return nil, fmt.Errorf("read config revision: %v", err)
 	}
 	if err := tx.SelectContext(ctx, &snapshot.Routes, activeRoutesSQL, tenant.ID); err != nil {
@@ -49,4 +49,19 @@ func (r *Repository) ReadConfigSnapshot(ctx context.Context, subdomain string) (
 		return nil, err
 	}
 	return &snapshot, nil
+}
+
+type ConfigChange struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	Revision int64     `db:"revision"`
+}
+
+// ConfigChanges returns a bounded page of the durable, coalesced change feed.
+func (r *Repository) ConfigChanges(ctx context.Context, after int64) ([]ConfigChange, error) {
+	var changes []ConfigChange
+	err := r.db.SelectContext(ctx, &changes, `
+		SELECT tenant_id, revision FROM tenant_config_feed
+		WHERE revision > $1 ORDER BY revision LIMIT 256
+	`, after)
+	return changes, err
 }

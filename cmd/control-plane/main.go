@@ -159,7 +159,9 @@ func main() {
 		rpcOptions = append(rpcOptions, grpc.Creds(rpcCredentials))
 	}
 	grpcServer := grpc.NewServer(rpcOptions...)
-	configpb.RegisterConfigServiceServer(grpcServer, grpcserver.NewConfigServer(repos, hub, log))
+	configServer := grpcserver.NewConfigServer(repos, hub, log)
+	configpb.RegisterConfigServiceServer(grpcServer, configServer)
+	go configServer.Reconcile(rootCtx, time.Second)
 
 	go func() {
 		log.Info().Str("addr", addr).Msg("HTTP server listening")
