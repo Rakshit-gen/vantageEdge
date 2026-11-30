@@ -11,6 +11,7 @@ import (
 	"github.com/vantageedge/backend/api/proto/configpb"
 	"github.com/vantageedge/backend/pkg/logger"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 )
 
@@ -20,14 +21,13 @@ type Client struct {
 	logger *logger.Logger
 }
 
-// NewClient dials the control plane's gRPC address (e.g.
-// "control-plane:9090"). The connection is internal-network-only, matching
-// the rest of this project's assumption that TLS termination happens at
-// the edge, not between these two services — see the production-readiness
-// report for that as a called-out gap if this ever crosses an untrusted
-// network.
+// NewClient creates a plaintext client for the local development path.
 func NewClient(addr string, log *logger.Logger) (*Client, error) {
-	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	return NewClientWithCredentials(addr, log, insecure.NewCredentials())
+}
+
+func NewClientWithCredentials(addr string, log *logger.Logger, creds credentials.TransportCredentials) (*Client, error) {
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(creds))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create gRPC client for control plane at %s: %w", addr, err)
 	}
@@ -76,7 +76,6 @@ func (c *Client) WatchInvalidations(ctx context.Context, onInvalidate func(tenan
 			continue
 		}
 
-		backoff = time.Second // reset after a successful connection
 		for {
 			event, err := stream.Recv()
 			if err != nil {
@@ -86,8 +85,13 @@ func (c *Client) WatchInvalidations(ctx context.Context, onInvalidate func(tenan
 				c.logger.Warn().Err(err).Msg("Config update stream closed; reconnecting")
 				break
 			}
+			backoff = time.Second
 			onInvalidate(event.TenantId)
 		}
+		if !sleepOrDone(ctx, backoff) {
+			return
+		}
+		backoff = nextBackoff(backoff, maxBackoff)
 	}
 }
 

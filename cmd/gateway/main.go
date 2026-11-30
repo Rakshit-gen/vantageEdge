@@ -12,6 +12,7 @@ import (
 	"github.com/vantageedge/backend/internal/auth/apikey"
 	authjwt "github.com/vantageedge/backend/internal/auth/jwt"
 	redispkg "github.com/vantageedge/backend/internal/cache/redis"
+	"github.com/vantageedge/backend/internal/configtls"
 	"github.com/vantageedge/backend/internal/gateway/configclient"
 	"github.com/vantageedge/backend/internal/gateway/middleware"
 	"github.com/vantageedge/backend/internal/gateway/proxy"
@@ -23,6 +24,7 @@ import (
 	"github.com/vantageedge/backend/pkg/config"
 	"github.com/vantageedge/backend/pkg/database"
 	"github.com/vantageedge/backend/pkg/logger"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 func main() {
@@ -38,6 +40,16 @@ func main() {
 
 	log := logger.New(cfg.Observability.LogLevel, cfg.Observability.LogFormat)
 	log.Info().Msg("Starting API Gateway")
+
+	production := cfg.App.Env == "production"
+	rpcCredentials, err := configtls.Load(production, false)
+	if err != nil {
+		log.Fatal().Err(err).Msg("Invalid configuration RPC transport")
+	}
+
+	if rpcCredentials != nil && cfg.Gateway.ControlPlaneGRPCAddr == "" {
+		log.Fatal().Msg("CONTROL_PLANE_GRPC_ADDR is required with configuration RPC TLS")
+	}
 
 	db, err := database.New(&cfg.Database, log)
 	if err != nil {
@@ -98,9 +110,13 @@ func main() {
 	// latter for single-port hosts where the control plane's gRPC port
 	// isn't reachable from the gateway. repos is already open for the
 	// request-log write path either way.
+	if rpcCredentials == nil {
+		rpcCredentials = insecure.NewCredentials()
+	}
+
 	var configCache *router.ConfigCache
 	if addr := cfg.Gateway.ControlPlaneGRPCAddr; addr != "" {
-		configClient, err := configclient.NewClient(addr, log)
+		configClient, err := configclient.NewClientWithCredentials(addr, log, rpcCredentials)
 		if err != nil {
 			log.Fatal().Err(err).Msg("Failed to create control plane config client")
 		}

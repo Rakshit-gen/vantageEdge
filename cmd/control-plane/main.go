@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/cors"
 	"github.com/vantageedge/backend/internal/auth/clerk"
 	authjwt "github.com/vantageedge/backend/internal/auth/jwt"
+	"github.com/vantageedge/backend/internal/configtls"
 	"github.com/vantageedge/backend/internal/controlplane/handlers"
 	cpmiddleware "github.com/vantageedge/backend/internal/controlplane/middleware"
 	"github.com/vantageedge/backend/internal/controlplane/service"
@@ -26,6 +27,7 @@ import (
 	"github.com/vantageedge/backend/pkg/logger"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/keepalive"
 
 	"github.com/vantageedge/backend/api/proto/configpb"
 	"github.com/vantageedge/backend/internal/controlplane/grpcserver"
@@ -44,6 +46,12 @@ func main() {
 
 	log := logger.New(cfg.Observability.LogLevel, cfg.Observability.LogFormat)
 	log.Info().Msg("Starting Control Plane service")
+
+	production := cfg.App.Env == "production"
+	rpcCredentials, err := configtls.Load(production, true)
+	if err != nil {
+		log.Fatal().Err(err).Msg("Invalid configuration RPC transport")
+	}
 
 	db, err := database.New(&cfg.Database, log)
 	if err != nil {
@@ -122,12 +130,31 @@ func main() {
 	// mutations publish to hub (see internal/controlplane/service), which
 	// StreamConfigUpdates forwards to any gateway subscribed for a given
 	// tenant's invalidations.
-	grpcAddr := fmt.Sprintf("%s:%d", cfg.ControlPlane.Host, cfg.ControlPlane.GRPCPort)
+	rpcHost := os.Getenv("CONFIG_RPC_BIND_HOST")
+	if rpcHost == "" {
+		rpcHost = cfg.ControlPlane.Host
+		if production {
+			rpcHost = "127.0.0.1"
+		}
+	}
+	grpcAddr := net.JoinHostPort(rpcHost, fmt.Sprint(cfg.ControlPlane.GRPCPort))
 	grpcListener, err := net.Listen("tcp", grpcAddr)
 	if err != nil {
 		log.Fatal().Err(err).Msg("Failed to listen for gRPC")
 	}
-	grpcServer := grpc.NewServer()
+	rpcOptions := []grpc.ServerOption{
+		grpc.MaxConcurrentStreams(32),
+		grpc.MaxRecvMsgSize(16 << 10),
+		grpc.MaxSendMsgSize(4 << 20),
+		grpc.ConnectionTimeout(5 * time.Second),
+		grpc.KeepaliveParams(keepalive.ServerParameters{
+			MaxConnectionAge: 5 * time.Minute, MaxConnectionAgeGrace: 5 * time.Second,
+		}),
+	}
+	if rpcCredentials != nil {
+		rpcOptions = append(rpcOptions, grpc.Creds(rpcCredentials))
+	}
+	grpcServer := grpc.NewServer(rpcOptions...)
 	configpb.RegisterConfigServiceServer(grpcServer, grpcserver.NewConfigServer(repos, hub, log))
 
 	go func() {
@@ -166,7 +193,16 @@ func main() {
 	if err := server.Shutdown(ctx); err != nil {
 		log.Error().Err(err).Msg("Server shutdown error")
 	}
-	grpcServer.GracefulStop()
+	grpcDone := make(chan struct{})
+	go func() {
+		grpcServer.GracefulStop()
+		close(grpcDone)
+	}()
+	select {
+	case <-grpcDone:
+	case <-ctx.Done():
+		grpcServer.Stop()
+	}
 
 	log.Info().Msg("Shutdown complete")
 }
