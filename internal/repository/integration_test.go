@@ -19,6 +19,7 @@ import (
 	"database/sql"
 	"errors"
 	"os"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -412,5 +413,61 @@ func TestIntegration_RequestLogBatchPersistsEvents(t *testing.T) {
 	summary, err := repos.Request.Summary(ctx, tenant.ID, created.Add(-time.Second))
 	if err != nil || summary.TotalRequests != 2 || summary.ErrorRequests != 1 {
 		t.Fatalf("unexpected aggregate: %+v, %v", summary, err)
+	}
+}
+
+func TestIntegration_CredentialAuditCommitsWithRevocation(t *testing.T) {
+	db := testDB(t)
+	repos := New(db)
+	ctx := t.Context()
+	tenant := &models.Tenant{Name: "Audit Integration", Subdomain: "audit-" + uuid.NewString()[:8], Status: "active", Settings: models.JSONB{}}
+	if err := repos.Tenant.Create(ctx, tenant); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repos.Tenant.Delete(context.Background(), tenant.ID) })
+	var user uuid.UUID
+	if err := db.GetContext(ctx, &user, `INSERT INTO users (tenant_id, clerk_user_id, email)
+		VALUES ($1, $2, 'audit@example.invalid') RETURNING id`, tenant.ID, uuid.NewString()); err != nil {
+		t.Fatal(err)
+	}
+	key := &models.APIKey{TenantID: tenant.ID, UserID: &user, Name: "audit", KeyPrefix: "fixture", KeyHash: uuid.NewString(), IsActive: true}
+	if err := repos.APIKey.Create(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+
+	tx, err := db.BeginTxx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "DELETE FROM users WHERE id = $1", user); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repos.APIKey.GetByHash(ctx, key.KeyHash); err != nil {
+		t.Fatalf("rollback lost the key: %v", err)
+	}
+	if err := repos.APIKey.UpdateUsage(ctx, key.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := repos.User.Delete(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repos.APIKey.GetByHash(ctx, key.KeyHash); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("deleted owner's key remained usable: %v", err)
+	}
+	if err := repos.Tenant.Delete(ctx, tenant.ID); err != nil {
+		t.Fatal(err)
+	}
+	var operations []string
+	if err := db.SelectContext(ctx, &operations, `SELECT resource_type || ':' || operation
+		FROM credential_audit_events WHERE tenant_id = $1 ORDER BY resource_type, id`, tenant.ID); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"api_keys:INSERT", "api_keys:DELETE", "users:INSERT", "users:DELETE"}
+	if !slices.Equal(operations, want) {
+		t.Fatalf("audit records got %v, want %v", operations, want)
 	}
 }
