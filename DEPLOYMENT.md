@@ -62,3 +62,21 @@ Hosted release publication and independent signature verification remain unverif
 Use `/health` for liveness and `/ready` for readiness. Readiness checks PostgreSQL, plus the authenticated configuration RPC and production quota Redis where configured for the gateway. It fails during shutdown. The production response cache is off by default. When enabling it, set `CACHE_REDIS_URL` to a dedicated Redis instance, separate from quota state. A second database number or alias to the same server does not provide eviction isolation.
 
 Production quota Redis requires a TLS-enabled endpoint at `REDIS_HOST` and `REDIS_PORT`. Set the DNS hostname covered by its server certificate and ensure the issuer is in the gateway's trust store. Install a private issuer through the runtime trust store when applicable.
+
+## Render single-port preview
+
+Render Free web services cannot receive private peer traffic. For a preview on two Free web services, set these values on **both** services before redeploying:
+
+| Variable | Value |
+|---|---|
+| `APP_ENV` | `production` |
+| `GATEWAY_CONFIG_SOURCE` | `postgres` |
+| `DB_SSLMODE` | `verify-full` |
+| `DB_HOST` | The certificate-matching hostname of the shared PostgreSQL endpoint |
+| `CONTROL_PLANE_GRPC_ADDR` | Remove this variable |
+
+Use the externally reachable, TLS-enabled hostname for Render Postgres. Supply database authentication through Render's environment settings. The gateway also requires a hostname-verified TLS Redis endpoint for quotas and valid Clerk JWKS, issuer and audience settings. Leave response caching disabled unless a separate TLS cache endpoint is configured. Configure the gateway domain and tenant DNS before testing tenant traffic.
+
+The control-plane start command is `./migrator up && exec ./control-plane`. Start the gateway with `exec ./gateway` after control-plane migration succeeds. Remove explicit `CONTROL_PLANE_PORT` and `GATEWAY_PORT` overrides to use Render's `PORT`. Set the health check path to `/ready` on both services. Check both readiness endpoints and then make a request against a provisioned tenant route.
+
+In this topology the control plane opens no gRPC listener. The gateway reads committed configuration snapshots over verified PostgreSQL TLS with a five-second cache TTL. Configuration changes propagate on refresh, with the gateway's existing bounded stale behavior during dependency failure. This topology gives the gateway database access and does not have the private mTLS topology's push notifications. Keep the default gRPC configuration and provision workload certificates for deployments using private gRPC. Render Free is a preview environment with idle spin-down and single-instance limits.

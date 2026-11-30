@@ -27,6 +27,7 @@ import (
 	"github.com/vantageedge/backend/pkg/logger"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
 
 	"github.com/vantageedge/backend/api/proto/configpb"
@@ -48,9 +49,16 @@ func main() {
 	log.Info().Msg("Starting Control Plane service")
 
 	production := cfg.App.Env == "production"
-	rpcCredentials, err := configtls.Load(production, true)
+	rpcEnabled, err := cfg.ConfigRPCEnabled()
 	if err != nil {
-		log.Fatal().Err(err).Msg("Invalid configuration RPC transport")
+		log.Fatal().Err(err).Msg("Invalid configuration topology")
+	}
+	var rpcCredentials credentials.TransportCredentials
+	if rpcEnabled {
+		rpcCredentials, err = configtls.Load(production, true)
+		if err != nil {
+			log.Fatal().Err(err).Msg("Invalid configuration RPC transport")
+		}
 	}
 
 	db, err := database.New(&cfg.Database, log)
@@ -136,46 +144,49 @@ func main() {
 	// mutations publish to hub (see internal/controlplane/service), which
 	// StreamConfigUpdates forwards to any gateway subscribed for a given
 	// tenant's invalidations.
-	rpcHost := os.Getenv("CONFIG_RPC_BIND_HOST")
-	if rpcHost == "" {
-		rpcHost = cfg.ControlPlane.Host
-		if production {
-			rpcHost = "127.0.0.1"
+	var grpcServer *grpc.Server
+	if rpcEnabled {
+		rpcHost := os.Getenv("CONFIG_RPC_BIND_HOST")
+		if rpcHost == "" {
+			rpcHost = cfg.ControlPlane.Host
+			if production {
+				rpcHost = "127.0.0.1"
+			}
 		}
+		grpcAddr := net.JoinHostPort(rpcHost, fmt.Sprint(cfg.ControlPlane.GRPCPort))
+		grpcListener, err := net.Listen("tcp", grpcAddr)
+		if err != nil {
+			log.Fatal().Err(err).Msg("Failed to listen for gRPC")
+		}
+		rpcOptions := []grpc.ServerOption{
+			grpc.MaxConcurrentStreams(32),
+			grpc.MaxRecvMsgSize(16 << 10),
+			grpc.MaxSendMsgSize(4 << 20),
+			grpc.ConnectionTimeout(5 * time.Second),
+			grpc.KeepaliveParams(keepalive.ServerParameters{
+				MaxConnectionAge: 5 * time.Minute, MaxConnectionAgeGrace: 5 * time.Second,
+			}),
+		}
+		if rpcCredentials != nil {
+			rpcOptions = append(rpcOptions, grpc.Creds(rpcCredentials))
+		}
+		grpcServer = grpc.NewServer(rpcOptions...)
+		configServer := grpcserver.NewConfigServer(repos, hub, log)
+		configpb.RegisterConfigServiceServer(grpcServer, configServer)
+		go configServer.Reconcile(rootCtx, time.Second)
+
+		go func() {
+			log.Info().Str("addr", grpcAddr).Msg("gRPC ConfigService listening")
+			if err := grpcServer.Serve(grpcListener); err != nil {
+				log.Error().Err(err).Msg("gRPC server failed")
+			}
+		}()
 	}
-	grpcAddr := net.JoinHostPort(rpcHost, fmt.Sprint(cfg.ControlPlane.GRPCPort))
-	grpcListener, err := net.Listen("tcp", grpcAddr)
-	if err != nil {
-		log.Fatal().Err(err).Msg("Failed to listen for gRPC")
-	}
-	rpcOptions := []grpc.ServerOption{
-		grpc.MaxConcurrentStreams(32),
-		grpc.MaxRecvMsgSize(16 << 10),
-		grpc.MaxSendMsgSize(4 << 20),
-		grpc.ConnectionTimeout(5 * time.Second),
-		grpc.KeepaliveParams(keepalive.ServerParameters{
-			MaxConnectionAge: 5 * time.Minute, MaxConnectionAgeGrace: 5 * time.Second,
-		}),
-	}
-	if rpcCredentials != nil {
-		rpcOptions = append(rpcOptions, grpc.Creds(rpcCredentials))
-	}
-	grpcServer := grpc.NewServer(rpcOptions...)
-	configServer := grpcserver.NewConfigServer(repos, hub, log)
-	configpb.RegisterConfigServiceServer(grpcServer, configServer)
-	go configServer.Reconcile(rootCtx, time.Second)
 
 	go func() {
 		log.Info().Str("addr", addr).Msg("HTTP server listening")
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatal().Err(err).Msg("HTTP server failed")
-		}
-	}()
-
-	go func() {
-		log.Info().Str("addr", grpcAddr).Msg("gRPC ConfigService listening")
-		if err := grpcServer.Serve(grpcListener); err != nil {
-			log.Error().Err(err).Msg("gRPC server failed")
 		}
 	}()
 
@@ -201,15 +212,17 @@ func main() {
 	if err := server.Shutdown(ctx); err != nil {
 		log.Error().Err(err).Msg("Server shutdown error")
 	}
-	grpcDone := make(chan struct{})
-	go func() {
-		grpcServer.GracefulStop()
-		close(grpcDone)
-	}()
-	select {
-	case <-grpcDone:
-	case <-ctx.Done():
-		grpcServer.Stop()
+	if grpcServer != nil {
+		grpcDone := make(chan struct{})
+		go func() {
+			grpcServer.GracefulStop()
+			close(grpcDone)
+		}()
+		select {
+		case <-grpcDone:
+		case <-ctx.Done():
+			grpcServer.Stop()
+		}
 	}
 
 	log.Info().Msg("Shutdown complete")

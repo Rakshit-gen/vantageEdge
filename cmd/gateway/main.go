@@ -26,6 +26,7 @@ import (
 	"github.com/vantageedge/backend/pkg/config"
 	"github.com/vantageedge/backend/pkg/database"
 	"github.com/vantageedge/backend/pkg/logger"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 )
 
@@ -44,12 +45,19 @@ func main() {
 	log.Info().Msg("Starting API Gateway")
 
 	production := cfg.App.Env == "production"
-	rpcCredentials, err := configtls.Load(production, false)
+	rpcEnabled, err := cfg.ConfigRPCEnabled()
 	if err != nil {
-		log.Fatal().Err(err).Msg("Invalid configuration RPC transport")
+		log.Fatal().Err(err).Msg("Invalid configuration topology")
+	}
+	var rpcCredentials credentials.TransportCredentials
+	if rpcEnabled {
+		rpcCredentials, err = configtls.Load(production, false)
+		if err != nil {
+			log.Fatal().Err(err).Msg("Invalid configuration RPC transport")
+		}
 	}
 
-	if rpcCredentials != nil && cfg.Gateway.ControlPlaneGRPCAddr == "" {
+	if rpcEnabled && (production || cfg.Gateway.ConfigSource == "grpc" || rpcCredentials != nil) && cfg.Gateway.ControlPlaneGRPCAddr == "" {
 		log.Fatal().Msg("CONTROL_PLANE_GRPC_ADDR is required with configuration RPC TLS")
 	}
 

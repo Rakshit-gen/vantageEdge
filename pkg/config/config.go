@@ -38,9 +38,10 @@ type ControlPlaneConfig struct {
 }
 
 type GatewayConfig struct {
-	Host   string
-	Port   int
-	Domain string
+	ConfigSource string
+	Host         string
+	Port         int
+	Domain       string
 	// ControlPlaneGRPCAddr is where the gateway's config client dials the
 	// control plane's ConfigService (see api/proto/config.proto). When
 	// empty, the gateway reads tenant config straight from Postgres
@@ -129,12 +130,13 @@ func Load() (*Config, error) {
 		},
 		ControlPlane: ControlPlaneConfig{
 			Host:     getEnv("CONTROL_PLANE_HOST", "0.0.0.0"),
-			Port:     getEnvAsInt("CONTROL_PLANE_PORT", 8080),
+			Port:     getEnvAsInt("CONTROL_PLANE_PORT", getEnvAsInt("PORT", 8080)),
 			GRPCPort: getEnvAsInt("CONTROL_PLANE_GRPC_PORT", 9090),
 		},
 		Gateway: GatewayConfig{
+			ConfigSource:         getEnv("GATEWAY_CONFIG_SOURCE", ""),
 			Host:                 getEnv("GATEWAY_HOST", "0.0.0.0"),
-			Port:                 getEnvAsInt("GATEWAY_PORT", 8000),
+			Port:                 getEnvAsInt("GATEWAY_PORT", getEnvAsInt("PORT", 8000)),
 			Domain:               getEnv("GATEWAY_DOMAIN", "vantageedge.dev"),
 			ControlPlaneGRPCAddr: getEnv("CONTROL_PLANE_GRPC_ADDR", ""),
 		},
@@ -277,6 +279,24 @@ func (c *Config) Validate() error {
 	}
 
 	return nil
+}
+
+// ConfigRPCEnabled resolves the configuration topology before listeners start.
+func (c *Config) ConfigRPCEnabled() (bool, error) {
+	switch c.Gateway.ConfigSource {
+	case "", "grpc":
+		return true, nil
+	case "postgres":
+		if c.Gateway.ControlPlaneGRPCAddr != "" {
+			return false, fmt.Errorf("unset CONTROL_PLANE_GRPC_ADDR when GATEWAY_CONFIG_SOURCE=postgres")
+		}
+		if c.App.Env == "production" && c.Database.SSLMode != "verify-full" {
+			return false, fmt.Errorf("GATEWAY_CONFIG_SOURCE=postgres requires DB_SSLMODE=verify-full in production")
+		}
+		return false, nil
+	default:
+		return false, fmt.Errorf("GATEWAY_CONFIG_SOURCE must be grpc or postgres")
+	}
 }
 
 func (c *DatabaseConfig) ConnectionString() string {

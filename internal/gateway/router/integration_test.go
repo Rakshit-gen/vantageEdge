@@ -671,3 +671,16 @@ func TestIntegration_CachedRevocationAndCredentialPoolFailure(t *testing.T) {
 		t.Fatalf("expired key during credential pool failure returned %d", got)
 	}
 }
+
+func TestIntegration_PostgresConfigSourceForwardsFirstRequest(t *testing.T) {
+	h := newTestHarness(t)
+	h.gateway.configCache = NewConfigCache(NewDBSource(h.repos), 5*time.Second)
+	origin := fakeOrigin(t, "postgres config")
+	subdomain := h.seedTenantWithRoute(t, &models.Route{
+		Name: "direct", PathPattern: "/direct", AuthMode: "public", Methods: models.StringArray{"GET"},
+	}, origin.URL)
+	response := doRequest(t, h.gateway, subdomain, "/direct")
+	if response.Code != http.StatusOK || response.Body.String() != "postgres config" {
+		t.Fatalf("got status %d and body %q", response.Code, response.Body.String())
+	}
+}
