@@ -16,7 +16,8 @@ type DB struct {
 	logger *logger.Logger
 }
 
-func New(cfg *config.DatabaseConfig, log *logger.Logger) (*DB, error) {
+// Open configures a pool without requiring a live database connection.
+func Open(cfg *config.DatabaseConfig, log *logger.Logger) (*DB, error) {
 	connStr := cfg.ConnectionString()
 
 	db, err := sqlx.Open("postgres", connStr)
@@ -28,11 +29,20 @@ func New(cfg *config.DatabaseConfig, log *logger.Logger) (*DB, error) {
 	db.SetMaxIdleConns(cfg.MaxIdleConnections)
 	db.SetConnMaxLifetime(cfg.MaxLifetime)
 
+	return &DB{DB: db, logger: log}, nil
+}
+
+func New(cfg *config.DatabaseConfig, log *logger.Logger) (*DB, error) {
+	db, err := Open(cfg, log)
+	if err != nil {
+		return nil, err
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	if err := db.PingContext(ctx); err != nil {
-		_ = db.Close()
+		_ = db.DB.Close()
 		return nil, fmt.Errorf("failed to ping database: %w", err)
 	}
 
@@ -42,10 +52,7 @@ func New(cfg *config.DatabaseConfig, log *logger.Logger) (*DB, error) {
 		Str("database", cfg.Name).
 		Msg("Connected to database")
 
-	return &DB{
-		DB:     db,
-		logger: log,
-	}, nil
+	return db, nil
 }
 
 func (db *DB) Close() error {

@@ -72,6 +72,15 @@ func main() {
 	}
 	defer db.Close()
 
+	analyticsConfig := cfg.Database
+	analyticsConfig.MaxConnections = 2
+	analyticsConfig.MaxIdleConnections = 1
+	analyticsDB, err := database.Open(&analyticsConfig, log)
+	if err != nil {
+		log.Fatal().Err(err).Msg("Invalid analytics database configuration")
+	}
+	defer analyticsDB.Close()
+
 	repos := repository.New(db)
 
 	rootCtx, rootCancel := context.WithCancel(context.Background())
@@ -169,7 +178,7 @@ func main() {
 		log.Info().Msg("Config source: direct database (TTL only, no push invalidation)")
 	}
 
-	handler := router.New(cfg, repos, router.Deps{
+	handler := router.New(cfg, &repository.Repository{Request: repository.NewRequestLogRepository(analyticsDB)}, router.Deps{
 		Ingress:       ingressPolicy,
 		ConfigCache:   configCache,
 		Authenticator: authenticator,
