@@ -253,3 +253,31 @@ func TestConfigCache_Invalidate_ForcesRefetch(t *testing.T) {
 		t.Errorf("expected route %s, got %s", newRouteID, route.ID)
 	}
 }
+
+func TestConfigCache_RejectsOldOrDeletedConfig(t *testing.T) {
+	outage := errors.New("config source unavailable")
+	for _, tc := range []struct {
+		name        string
+		err         error
+		usableUntil time.Time
+	}{
+		{"over age", outage, time.Now().Add(-time.Minute)},
+		{"deleted", ErrTenantNotFound, time.Now().Add(time.Minute)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			good := &tenantConfig{tenantID: uuid.New(), status: "active"}
+			cache := NewConfigCache(&countingSource{err: tc.err}, time.Second)
+			cache.bySubdomain["acme"] = configCacheEntry{
+				config: good, expiresAt: time.Now().Add(-time.Second), usableUntil: tc.usableUntil,
+			}
+			cache.subdomainByTID[good.tenantID.String()] = "acme"
+			got, err := cache.get(context.Background(), "acme")
+			if got != nil || !errors.Is(err, tc.err) {
+				t.Fatalf("get = (%v, %v), want no configuration and %v", got, err, tc.err)
+			}
+			if _, exists := cache.bySubdomain["acme"]; tc.err == ErrTenantNotFound && exists {
+				t.Fatal("deleted tenant remains in the cache")
+			}
+		})
+	}
+}

@@ -5,6 +5,8 @@ package grpcserver
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 
 	"github.com/vantageedge/backend/api/proto/configpb"
 	"github.com/vantageedge/backend/internal/eventbus"
@@ -33,7 +35,11 @@ func (s *ConfigServer) GetTenantConfig(ctx context.Context, req *configpb.GetTen
 
 	tenant, err := s.repos.Tenant.GetBySubdomain(ctx, req.Subdomain)
 	if err != nil {
-		return nil, status.Errorf(codes.NotFound, "tenant not found for subdomain %q", req.Subdomain)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, status.Error(codes.NotFound, "tenant not found")
+		}
+		s.logger.Error().Err(err).Msg("Failed to look up tenant for gRPC config request")
+		return nil, status.Error(codes.Unavailable, "tenant lookup unavailable")
 	}
 
 	routes, err := s.repos.Route.ListByTenant(ctx, tenant.ID)

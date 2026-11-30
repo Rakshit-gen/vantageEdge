@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -51,9 +52,12 @@ type ConfigCache struct {
 	inflight       map[string]*cfgFetch // subdomain -> in-progress fetch, for single-flighting
 }
 
+const maxStaleConfigAge = 30 * time.Second
+
 type configCacheEntry struct {
-	config    *tenantConfig
-	expiresAt time.Time
+	config      *tenantConfig
+	expiresAt   time.Time
+	usableUntil time.Time
 }
 
 // cfgFetch collapses concurrent refetches of the same subdomain into one
@@ -133,8 +137,14 @@ func (c *ConfigCache) get(ctx context.Context, subdomain string) (*tenantConfig,
 	c.mu.Lock()
 	delete(c.inflight, subdomain)
 	if err == nil {
-		c.bySubdomain[subdomain] = configCacheEntry{config: cfg, expiresAt: time.Now().Add(c.ttl)}
+		now := time.Now()
+		c.bySubdomain[subdomain] = configCacheEntry{config: cfg, expiresAt: now.Add(c.ttl), usableUntil: now.Add(c.ttl + maxStaleConfigAge)}
 		c.subdomainByTID[cfg.tenantID.String()] = subdomain
+	} else if errors.Is(err, ErrTenantNotFound) {
+		if entry, ok := c.bySubdomain[subdomain]; ok {
+			delete(c.subdomainByTID, entry.config.tenantID.String())
+			delete(c.bySubdomain, subdomain)
+		}
 	}
 	c.mu.Unlock()
 
@@ -154,7 +164,7 @@ func (c *ConfigCache) resultOrStale(subdomain string, fl *cfgFetch) (*tenantConf
 	c.mu.RLock()
 	entry, ok := c.bySubdomain[subdomain]
 	c.mu.RUnlock()
-	if ok {
+	if ok && !errors.Is(fl.err, ErrTenantNotFound) && time.Now().Before(entry.usableUntil) {
 		return entry.config, nil
 	}
 	return nil, fl.err
