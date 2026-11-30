@@ -48,16 +48,20 @@ type ConfigCache struct {
 	source ConfigSource
 	ttl    time.Duration
 
-	mu                     sync.RWMutex
-	invalidationGeneration uint64
-	bySubdomain            map[string]configCacheEntry
-	subdomainByTID         map[string]string    // tenantID string -> subdomain, for invalidation lookups
-	inflight               map[string]*cfgFetch // subdomain -> in-progress fetch, for single-flighting
+	mu               sync.RWMutex
+	bySubdomain      map[string]configCacheEntry
+	subdomainByTID   map[string]string // tenantID string -> subdomain, for invalidation lookups
+	revisionFloor    map[uuid.UUID]int64
+	revisionOrder    []uuid.UUID
+	nextRevisionSlot int
+	inflight         map[string]*cfgFetch // subdomain -> in-progress fetch, for single-flighting
 }
 
 const (
 	maxStaleConfigAge          = 30 * time.Second
 	maxCachedTenants           = 1024
+	maxRevisionFloors          = 4096
+	maxInvalidationsPerFetch   = 128
 	maxConcurrentConfigFetches = 64
 )
 
@@ -72,6 +76,7 @@ type configCacheEntry struct {
 	config      *tenantConfig
 	expiresAt   time.Time
 	usableUntil time.Time
+	invalidated bool
 }
 
 // cfgFetch collapses concurrent refetches of the same subdomain into one
@@ -80,9 +85,11 @@ type configCacheEntry struct {
 // identical RPCs against the control plane, once per TTL, scaling with
 // request rate).
 type cfgFetch struct {
-	done chan struct{}
-	cfg  *tenantConfig
-	err  error
+	done                 chan struct{}
+	cfg                  *tenantConfig
+	err                  error
+	invalidatedTenants   map[string]struct{}
+	invalidationOverflow bool
 }
 
 func NewConfigCache(source ConfigSource, ttl time.Duration) *ConfigCache {
@@ -95,20 +102,34 @@ func NewConfigCache(source ConfigSource, ttl time.Duration) *ConfigCache {
 		bySubdomain:    make(map[string]configCacheEntry),
 		subdomainByTID: make(map[string]string),
 		inflight:       make(map[string]*cfgFetch),
+		revisionFloor:  make(map[uuid.UUID]int64),
 	}
 }
 
-// Invalidate drops the cached entry for tenantID, if any is held. Called
+// Invalidate retires cached policy but retains its revision floor until eviction. Called
 // from the control plane's push stream (see configclient.WatchInvalidations)
 // so a route/origin change is reflected on the very next request instead
 // of waiting out the TTL.
 func (c *ConfigCache) Invalidate(tenantID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.invalidationGeneration++
+	for _, fetch := range c.inflight {
+		if fetch.invalidationOverflow {
+			continue
+		}
+		if _, exists := fetch.invalidatedTenants[tenantID]; exists {
+			continue
+		}
+		if len(fetch.invalidatedTenants) == maxInvalidationsPerFetch {
+			fetch.invalidationOverflow = true
+			continue
+		}
+		fetch.invalidatedTenants[tenantID] = struct{}{}
+	}
 	if subdomain, ok := c.subdomainByTID[tenantID]; ok {
-		delete(c.bySubdomain, subdomain)
-		delete(c.subdomainByTID, tenantID)
+		entry := c.bySubdomain[subdomain]
+		entry.invalidated = true
+		c.bySubdomain[subdomain] = entry
 	}
 }
 
@@ -116,14 +137,14 @@ func (c *ConfigCache) get(ctx context.Context, subdomain string) (*tenantConfig,
 	c.mu.RLock()
 	entry, ok := c.bySubdomain[subdomain]
 	c.mu.RUnlock()
-	if ok && time.Now().Before(entry.expiresAt) {
+	if ok && !entry.invalidated && time.Now().Before(entry.expiresAt) {
 		return entry.config, nil
 	}
 
 	c.mu.Lock()
 	// Re-check under the write lock: another goroutine may have refreshed
 	// while we waited for it.
-	if entry, ok := c.bySubdomain[subdomain]; ok && time.Now().Before(entry.expiresAt) {
+	if entry, ok := c.bySubdomain[subdomain]; ok && !entry.invalidated && time.Now().Before(entry.expiresAt) {
 		c.mu.Unlock()
 		return entry.config, nil
 	}
@@ -142,9 +163,8 @@ func (c *ConfigCache) get(ctx context.Context, subdomain string) (*tenantConfig,
 		c.mu.Unlock()
 		return c.resultOrStale(subdomain, &cfgFetch{err: errConfigCapacity})
 	}
-	fl := &cfgFetch{done: make(chan struct{})}
+	fl := &cfgFetch{done: make(chan struct{}), invalidatedTenants: make(map[string]struct{})}
 	c.inflight[subdomain] = fl
-	generation := c.invalidationGeneration
 	c.mu.Unlock()
 
 	// Detach from this one request's context: the shared fetch must not be
@@ -156,18 +176,20 @@ func (c *ConfigCache) get(ctx context.Context, subdomain string) (*tenantConfig,
 
 	c.mu.Lock()
 	delete(c.inflight, subdomain)
-	if generation != c.invalidationGeneration {
-		// An initial lookup may not know the tenant ID before the fetch
-		// returns, so discard results that overlap any invalidation.
-		fl.err = errConfigInvalidated
-		close(fl.done)
-		c.mu.Unlock()
-		return nil, fl.err
+	if err == nil {
+		_, invalidated := fl.invalidatedTenants[cfg.tenantID.String()]
+		if invalidated || fl.invalidationOverflow {
+			err = errConfigInvalidated
+		}
 	}
 	if entry, ok := c.bySubdomain[subdomain]; err == nil && ok && cfg.revision < entry.config.revision {
 		err = errConfigRevisionRegressed
 	}
+	if err == nil && cfg.revision < c.revisionFloor[cfg.tenantID] {
+		err = errConfigRevisionRegressed
+	}
 	if err == nil {
+		c.rememberRevision(cfg.tenantID, cfg.revision)
 		now := time.Now()
 		if previous, exists := c.bySubdomain[subdomain]; exists {
 			if previous.config.tenantID != cfg.tenantID {
@@ -201,6 +223,21 @@ func (c *ConfigCache) get(ctx context.Context, subdomain string) (*tenantConfig,
 	return c.resultOrStale(subdomain, fl)
 }
 
+// rememberRevision keeps a bounded floor outside the serving cache. The
+// caller holds c.mu. Floors survive invalidation and authoritative deletion.
+func (c *ConfigCache) rememberRevision(id uuid.UUID, revision int64) {
+	if _, known := c.revisionFloor[id]; !known {
+		if len(c.revisionOrder) < maxRevisionFloors {
+			c.revisionOrder = append(c.revisionOrder, id)
+		} else {
+			delete(c.revisionFloor, c.revisionOrder[c.nextRevisionSlot])
+			c.revisionOrder[c.nextRevisionSlot] = id
+			c.nextRevisionSlot = (c.nextRevisionSlot + 1) % maxRevisionFloors
+		}
+	}
+	c.revisionFloor[id] = revision
+}
+
 // resultOrStale returns a completed fetch's result, falling back to a
 // still-cached (expired) entry when the refetch failed — a control-plane
 // blip should briefly serve stale config, not 5xx a tenant's traffic.
@@ -211,7 +248,7 @@ func (c *ConfigCache) resultOrStale(subdomain string, fl *cfgFetch) (*tenantConf
 	c.mu.RLock()
 	entry, ok := c.bySubdomain[subdomain]
 	c.mu.RUnlock()
-	if ok && !errors.Is(fl.err, ErrTenantNotFound) && !errors.Is(fl.err, errConfigInvalidated) && time.Now().Before(entry.usableUntil) {
+	if ok && !entry.invalidated && !errors.Is(fl.err, ErrTenantNotFound) && !errors.Is(fl.err, errConfigInvalidated) && time.Now().Before(entry.usableUntil) {
 		stale := *entry.config
 		stale.stale = true
 		return &stale, nil

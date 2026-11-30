@@ -360,3 +360,55 @@ func TestStalePolicyOnlyServesPublicUnmeteredReads(t *testing.T) {
 		}
 	}
 }
+
+func TestUnrelatedInvalidationAllowsColdFetch(t *testing.T) {
+	source := &blockedConfigSource{
+		started: make(chan struct{}), release: make(chan struct{}),
+		config: &tenantConfig{tenantID: uuid.New(), status: "active"},
+	}
+	cache := NewConfigCache(source, time.Second)
+	result := make(chan error, 1)
+	go func() {
+		_, err := cache.get(context.Background(), "acme")
+		result <- err
+	}()
+	<-source.started
+	cache.Invalidate(uuid.NewString())
+	close(source.release)
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInvalidationRetainsRevisionFloor(t *testing.T) {
+	id := uuid.New()
+	source := &countingSource{cfg: &tenantConfig{tenantID: id, revision: 12, status: "active"}}
+	cache := NewConfigCache(source, time.Minute)
+	if _, err := cache.get(context.Background(), "acme"); err != nil {
+		t.Fatal(err)
+	}
+	cache.Invalidate(id.String())
+	source.cfg = &tenantConfig{tenantID: id, revision: 11, status: "active"}
+	if got, err := cache.get(context.Background(), "acme"); got != nil || !errors.Is(err, errConfigRevisionRegressed) {
+		t.Fatalf("regressed fetch returned config=%v err=%v", got, err)
+	}
+}
+
+func TestRevisionFloorSurvivesServingEntryDeletion(t *testing.T) {
+	id := uuid.New()
+	source := &countingSource{cfg: &tenantConfig{tenantID: id, revision: 12, status: "active"}}
+	cache := NewConfigCache(source, time.Minute)
+	if _, err := cache.get(context.Background(), "acme"); err != nil {
+		t.Fatal(err)
+	}
+	cache.Invalidate(id.String())
+	source.err = ErrTenantNotFound
+	if _, err := cache.get(context.Background(), "acme"); !errors.Is(err, ErrTenantNotFound) {
+		t.Fatalf("deletion lookup returned %v", err)
+	}
+	source.err = nil
+	source.cfg = &tenantConfig{tenantID: id, revision: 11, status: "active"}
+	if got, err := cache.get(context.Background(), "acme"); got != nil || !errors.Is(err, errConfigRevisionRegressed) {
+		t.Fatalf("deleted cache admitted older snapshot: %+v, %v", got, err)
+	}
+}
