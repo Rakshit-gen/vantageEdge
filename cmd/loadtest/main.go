@@ -242,10 +242,10 @@ func main() {
 }
 
 type result struct {
-	name              string
-	rps               float64
+	name               string
+	rps                float64
 	p50, p90, p99, max time.Duration
-	errs              int64
+	errs               int64
 }
 
 func run(name string, client *http.Client, url string, hdr http.Header, conns int, warmup, dur time.Duration) result {
@@ -265,10 +265,10 @@ func run(name string, client *http.Client, url string, hdr http.Header, conns in
 
 	// measure
 	var (
-		total   int64
-		errs    int64
-		latMu   sync.Mutex
-		lat     = make([]time.Duration, 0, 1<<20)
+		total int64
+		errs  int64
+		latMu sync.Mutex
+		lat   = make([]time.Duration, 0, 1<<20)
 	)
 	stop := time.Now().Add(dur)
 	start := time.Now()

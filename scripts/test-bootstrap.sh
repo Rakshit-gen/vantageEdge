@@ -48,3 +48,8 @@ EXCEPTION WHEN check_violation THEN
     END IF;
 END $$;
 SQL
+
+if [[ "${1:-}" == "--integration" ]]; then
+    export DB_NAME=fresh PGDATABASE=fresh
+    go test -count=1 -tags=integration -race ./...
+fi

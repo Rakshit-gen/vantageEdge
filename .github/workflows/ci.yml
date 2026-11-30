@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: go.mod
+      - name: Verify modules and formatting
+        run: |
+          go mod verify
+          go mod tidy -diff
+          files=$(git ls-files '*.go' | xargs gofmt -l)
+          if [ -n "$files" ]; then
+            printf '%s\n' "$files"
+            exit 1
+          fi
+      - run: go build ./...
+      - run: go vet -tags=integration ./...
+      - run: go test -race ./...
+      - name: Scan production programs
+        run: |
+          for service in gateway control-plane migrator; do
+            go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 "./cmd/$service"
+          done
+
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: go.mod
+      - name: Install PostgreSQL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-16
+          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+      - name: Bootstrap, upgrade and integration tests
+        run: scripts/test-bootstrap.sh --integration
+
+  containers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build Compose services
+        env:
+          DB_PASSWORD: ci-only
+          GRAFANA_ADMIN_PASSWORD: ci-only
+          CLERK_SECRET_KEY: ci-only
+          CLERK_JWKS_URL: https://example.invalid/.well-known/jwks.json
+          CLERK_PUBLISHABLE_KEY: ci-only
+          JWT_ISSUER: https://example.invalid
+          JWT_AUDIENCE: ci-only
+        run: docker compose build
+      - name: Check runtime users
+        run: |
+          for service in gateway control-plane migrator; do
+            uid=$(docker run --rm --entrypoint id "vantageedge-$service" -u)
+            test "$uid" -ne 0
+          done
