@@ -37,6 +37,7 @@ import (
 	"github.com/vantageedge/backend/internal/controlplane/grpcserver"
 	"github.com/vantageedge/backend/internal/eventbus"
 	"github.com/vantageedge/backend/internal/gateway/configclient"
+	"github.com/vantageedge/backend/internal/gateway/ingress"
 	"github.com/vantageedge/backend/internal/gateway/middleware"
 	"github.com/vantageedge/backend/internal/gateway/proxy"
 	"github.com/vantageedge/backend/internal/loadbalancer"
@@ -87,6 +88,11 @@ type testHarness struct {
 }
 
 func newTestHarness(t *testing.T) *testHarness {
+	t.Helper()
+	return newTestHarnessWithIngress(t, nil)
+}
+
+func newTestHarnessWithIngress(t *testing.T, policy *ingress.Policy) *testHarness {
 	t.Helper()
 
 	dbPort, _ := strconv.Atoi(envOr("DB_PORT", "5432"))
@@ -149,6 +155,7 @@ func newTestHarness(t *testing.T) *testHarness {
 	}
 
 	deps := Deps{
+		Ingress:       policy,
 		ConfigCache:   configCache,
 		Authenticator: authenticator,
 		Limiter:       ratelimit.NewRedisLimiter(redisClient),
@@ -408,5 +415,53 @@ func TestIntegration_StoredRewritePreservesEscapingAndQuery(t *testing.T) {
 	direct := doRequest(t, h.gateway, subdomain, "/posts/%E2%98%83")
 	if direct.Code != http.StatusNotFound {
 		t.Fatalf("rewritten target unexpectedly routes directly: HTTP %d", direct.Code)
+	}
+}
+
+func TestIntegration_IngressIdentityMatchesQuotaAndForwarding(t *testing.T) {
+	policy, err := ingress.New("vantageedge.test", "10.0.0.0/24")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newTestHarnessWithIngress(t, policy)
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, "%s|%s", r.Header.Get("X-Forwarded-For"), r.Header.Get("Forwarded"))
+	}))
+	defer origin.Close()
+	route := &models.Route{Name: "ingress", PathPattern: "/*", AuthMode: "public",
+		RateLimitEnabled: true, RateLimitRequestsPerSecond: 1, RateLimitBurst: 1, RateLimitKeyStrategy: "ip"}
+	subdomain := h.seedTenantWithRoute(t, route, origin.URL)
+	call := func(peer, chain, tenant string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "http://"+subdomain+".vantageedge.test/api", nil)
+		req.RemoteAddr = peer
+		req.Header.Set("X-Forwarded-For", chain)
+		req.Header.Set("Forwarded", "for=203.0.113.9")
+		if tenant != "" {
+			req.Header.Set("X-Tenant-Subdomain", tenant)
+		}
+		res := httptest.NewRecorder()
+		h.gateway.ServeHTTP(res, req)
+		return res
+	}
+
+	for _, tc := range []struct {
+		peer, chain, want string
+	}{
+		{"192.0.2.10:1234", "203.0.113.10", "192.0.2.10|"},
+		{"10.0.0.5:1234", "203.0.113.10, 192.0.2.20", "192.0.2.20|"},
+	} {
+		res := call(tc.peer, tc.chain, "")
+		if res.Code != http.StatusOK || res.Body.String() != tc.want {
+			t.Fatalf("forwarding for %s: HTTP %d %q", tc.peer, res.Code, res.Body.String())
+		}
+	}
+	if got := call("192.0.2.10:5678", "203.0.113.30", "").Code; got != http.StatusTooManyRequests {
+		t.Fatalf("direct client's quota changed with forged headers: HTTP %d", got)
+	}
+	if got := call("10.0.0.6:1234", "203.0.113.40, 192.0.2.20", "").Code; got != http.StatusTooManyRequests {
+		t.Fatalf("proxied client's quota changed with ingress peer: HTTP %d", got)
+	}
+	if got := call("10.0.0.5:1234", "192.0.2.20", "other-tenant").Code; got < 400 || got == http.StatusTooManyRequests {
+		t.Fatalf("conflicting tenant selector reached rate limiting: HTTP %d", got)
 	}
 }
