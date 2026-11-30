@@ -29,3 +29,11 @@ func TestObserveCountsRequest(t *testing.T) {
 		t.Fatalf("requests_total{status=429} = %v, want 2", got)
 	}
 }
+
+func TestUnknownTenantSkipsAnalytics(t *testing.T) {
+	g := &Gateway{}
+	g.logRequest(uuid.Nil, nil, httptest.NewRequest(http.MethodGet, "/x", nil), http.StatusNotFound, 0, false, false, "")
+	if g.logsDropped.Load() != 0 {
+		t.Fatal("unknown tenant entered analytics accounting")
+	}
+}

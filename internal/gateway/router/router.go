@@ -464,6 +464,9 @@ func subdomainFromHost(host string) (string, error) {
 }
 
 func (g *Gateway) logRequest(tenantID uuid.UUID, routeID *uuid.UUID, r *http.Request, statusCode int, duration time.Duration, cacheHit, rateLimited bool, authMethod string) {
+	if tenantID == uuid.Nil {
+		return
+	}
 	// Fire-and-forget on a bounded timeout: request logging must never add
 	// latency to (or fail) the request it's describing. logSem caps the
 	// number of these in flight — past the cap the write is dropped, not

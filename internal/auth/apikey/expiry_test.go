@@ -113,3 +113,30 @@ func TestValidateKey_RejectsEmptyKey(t *testing.T) {
 		t.Fatal("expected empty key to be rejected")
 	}
 }
+
+type blockedUsageRepository struct {
+	fakeAPIKeyRepo
+	started chan struct{}
+}
+
+func (r blockedUsageRepository) UpdateUsage(ctx context.Context, _ uuid.UUID) error {
+	r.started <- struct{}{}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestUsageWritesAreBounded(t *testing.T) {
+	repo := blockedUsageRepository{
+		fakeAPIKeyRepo: fakeAPIKeyRepo{key: &models.APIKey{IsActive: true}},
+		started:        make(chan struct{}, 100),
+	}
+	validator := NewValidator(&repository.Repository{APIKey: repo})
+	for i := 0; i < 100; i++ {
+		if _, err := validator.ValidateKey(context.Background(), "test-key"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := len(validator.usageSlots); got != cap(validator.usageSlots) {
+		t.Fatalf("writers occupied = %d, want %d", got, cap(validator.usageSlots))
+	}
+}

@@ -13,11 +13,12 @@ import (
 )
 
 type Validator struct {
-	repos *repository.Repository
+	repos      *repository.Repository
+	usageSlots chan struct{}
 }
 
 func NewValidator(repos *repository.Repository) *Validator {
-	return &Validator{repos: repos}
+	return &Validator{repos: repos, usageSlots: make(chan struct{}, 8)}
 }
 
 // ValidateKey validates an API key and returns the associated tenant and user IDs
@@ -49,13 +50,7 @@ func (v *Validator) ValidateKey(ctx context.Context, keyString string) (*KeyInfo
 		return nil, fmt.Errorf("api key is expired")
 	}
 
-	// Track usage. Best-effort: a logging failure here must not fail auth,
-	// and this must not block the request on the write.
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = v.repos.APIKey.UpdateUsage(ctx, apiKey.ID)
-	}()
+	v.trackUsage(apiKey.ID)
 
 	return &KeyInfo{
 		ID:       apiKey.ID,
@@ -63,6 +58,21 @@ func (v *Validator) ValidateKey(ctx context.Context, keyString string) (*KeyInfo
 		UserID:   apiKey.UserID,
 		Scopes:   apiKey.Scopes,
 	}, nil
+}
+
+// trackUsage drops best-effort writes when all writer slots are occupied.
+func (v *Validator) trackUsage(id uuid.UUID) {
+	select {
+	case v.usageSlots <- struct{}{}:
+	default:
+		return
+	}
+	go func() {
+		defer func() { <-v.usageSlots }()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = v.repos.APIKey.UpdateUsage(ctx, id)
+	}()
 }
 
 // KeyInfo contains the validated key information
