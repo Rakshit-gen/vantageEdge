@@ -1,3 +1,4 @@
+name: vantageedge
 services:
   # PostgreSQL Database
   postgres:
