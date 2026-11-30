@@ -1,0 +1,60 @@
+name: Signed release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify release ref
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: go.mod
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56
+      - name: Build archives and generate SPDX SBOMs
+        run: |
+          mkdir dist
+          for arch in amd64 arm64; do
+            label="vantageedge-${GITHUB_REF_NAME}-linux-$arch"
+            staging=$(mktemp -d)
+            for app in gateway control-plane migrator; do
+              CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "$staging/$app" "./cmd/$app"
+            done
+            cp -r migrations "$staging/"
+            syft scan "dir:$staging" -o "spdx-json=dist/$label.spdx.json"
+            tar -C "$staging" -czf "dist/$label.tar.gz" .
+          done
+          (cd dist && sha256sum -- *.tar.gz *.spdx.json > checksums.txt)
+      - name: Sign checksums
+        env:
+          COSIGN_YES: 'true'
+        run: cosign sign-blob --bundle dist/checksums.bundle dist/checksums.txt
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-checksums: dist/checksums.txt
+      - name: Publish signed release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes
