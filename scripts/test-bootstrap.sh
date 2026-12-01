@@ -80,6 +80,13 @@ EXCEPTION WHEN check_violation THEN
 END $$;
 SQL
 
+# Restore a custom-format backup into a separate disposable database.
+pg_dump --format=custom --file="$lab/legacy.dump" "$PGDATABASE"
+createdb restored
+pg_restore --exit-on-error --dbname=restored "$lab/legacy.dump"
+test "$(psql -XAtd restored -c "SELECT count(*) FROM routes WHERE path_pattern = '/legacy'")" = 1
+test "$(psql -XAtd restored -c 'SELECT count(*) FROM schema_migrations')" = "$(psql -XAtc 'SELECT count(*) FROM schema_migrations')"
+
 if [[ "${1:-}" == "--integration" ]]; then
     export DB_NAME=fresh PGDATABASE=fresh
     go test -count=1 -tags=integration -race ./...

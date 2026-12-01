@@ -37,3 +37,26 @@ func TestReadinessSeparatesDependencyFailuresAndDrain(t *testing.T) {
 		t.Fatalf("readiness after drain: HTTP %d, %d dependency checks", status, calls)
 	}
 }
+
+func TestReadinessCheckReportsOnlyDependencyTransitions(t *testing.T) {
+	var depErr error
+	var transitions []bool
+	check := ReadinessCheck("quota_redis", func(context.Context) error {
+		return depErr
+	}, func(name string, failed bool) {
+		if name != "quota_redis" {
+			t.Fatalf("unexpected dependency %q", name)
+		}
+		transitions = append(transitions, failed)
+	})
+	ctx := context.Background()
+	_ = check(ctx)
+	depErr = errors.New("unavailable")
+	_ = check(ctx)
+	_ = check(ctx)
+	depErr = nil
+	_ = check(ctx)
+	if len(transitions) != 2 || !transitions[0] || transitions[1] {
+		t.Fatalf("unexpected transitions %v", transitions)
+	}
+}

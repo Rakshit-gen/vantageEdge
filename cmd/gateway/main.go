@@ -170,9 +170,16 @@ func main() {
 		rpcCredentials = insecure.NewCredentials()
 	}
 
-	checks := []func(context.Context) error{db.HealthCheck}
+	reportReadiness := func(dependency string, unavailable bool) {
+		if unavailable {
+			log.Warn().Str("dependency", dependency).Msg("Readiness dependency unavailable")
+			return
+		}
+		log.Info().Str("dependency", dependency).Msg("Readiness dependency recovered")
+	}
+	checks := []func(context.Context) error{observability.ReadinessCheck("postgres", db.HealthCheck, reportReadiness)}
 	if production {
-		checks = append(checks, redisClient.Ping)
+		checks = append(checks, observability.ReadinessCheck("quota_redis", redisClient.Ping, reportReadiness))
 	}
 	var configCache *router.ConfigCache
 	if addr := cfg.Gateway.ControlPlaneGRPCAddr; addr != "" {
@@ -181,7 +188,7 @@ func main() {
 			log.Fatal().Err(err).Msg("Failed to create control plane config client")
 		}
 		defer configClient.Close()
-		checks = append(checks, configClient.HealthCheck)
+		checks = append(checks, observability.ReadinessCheck("configuration_rpc", configClient.HealthCheck, reportReadiness))
 		configCache = router.NewConfigCache(router.NewGRPCSource(configClient), 5*time.Second)
 		go configClient.WatchInvalidations(rootCtx, configCache.Invalidate)
 		log.Info().Str("addr", addr).Msg("Config source: control plane gRPC")

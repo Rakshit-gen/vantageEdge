@@ -344,6 +344,11 @@ func matchErrorStatus(err error) (int, string) {
 	}
 }
 
+func canRetryOrigin(r *http.Request) bool {
+	return (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+		(r.Body == nil || r.Body == http.NoBody)
+}
+
 // proxyToOrigin load-balances across pool according to route.LoadBalancing
 // ("weighted" default, "round_robin", "least_conn", "ip_hash"). Each retry
 // attempt re-selects from the pool rather than hammering the same origin
@@ -354,7 +359,7 @@ func (g *Gateway) proxyToOrigin(w http.ResponseWriter, r *http.Request, route *m
 	// Only GET/HEAD are safe to retry: retrying a non-idempotent request
 	// (POST/PUT/DELETE) after a network error risks double-applying it at
 	// the origin.
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+	if !canRetryOrigin(r) {
 		attempts = 1
 	}
 

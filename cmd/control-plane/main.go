@@ -120,7 +120,14 @@ func main() {
 		w.Write([]byte("OK"))
 	})
 
-	r.Get("/ready", observability.Readiness(rootCtx, db.HealthCheck))
+	reportReadiness := func(dependency string, unavailable bool) {
+		if unavailable {
+			log.Warn().Str("dependency", dependency).Msg("Readiness dependency unavailable")
+			return
+		}
+		log.Info().Str("dependency", dependency).Msg("Readiness dependency recovered")
+	}
+	r.Get("/ready", observability.Readiness(rootCtx, observability.ReadinessCheck("postgres", db.HealthCheck, reportReadiness)))
 
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Use(cpmiddleware.LimitBody)
