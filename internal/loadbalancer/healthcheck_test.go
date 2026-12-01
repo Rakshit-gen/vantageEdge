@@ -86,3 +86,62 @@ func TestMonitorStopsForUnusedOrigin(t *testing.T) {
 		t.Fatal("probes continued after the monitor should have exited")
 	}
 }
+
+func TestStopCancelsActiveProbeAndPreventsNewMonitors(t *testing.T) {
+	started, canceled := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-r.Context().Done()
+		close(canceled)
+	}))
+	defer srv.Close()
+
+	hc := NewHealthChecker(logger.New("error", "json"), time.Minute)
+	defer hc.Stop()
+	hc.EnsureMonitored([]*models.Origin{{ID: uuid.New(), URL: srv.URL, HealthCheckPath: "/health"}})
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("probe did not start")
+	}
+	hc.Stop()
+	select {
+	case <-canceled:
+	case <-time.After(time.Second):
+		t.Fatal("probe was not canceled on shutdown")
+	}
+	newID := uuid.New()
+	hc.EnsureMonitored([]*models.Origin{{ID: newID, URL: srv.URL, HealthCheckPath: "/health"}})
+	hc.mu.RLock()
+	defer hc.mu.RUnlock()
+	if hc.monitored[newID.String()] {
+		t.Fatal("checker started a monitor after shutdown")
+	}
+}
+
+func TestEnsureMonitoredBoundsProbeWorkers(t *testing.T) {
+	hc := NewHealthChecker(logger.New("error", "json"), time.Minute)
+	defer hc.Stop()
+	for range maxMonitoredOrigins {
+		hc.monitored[uuid.NewString()] = true
+	}
+	hc.EnsureMonitored([]*models.Origin{{ID: uuid.New(), HealthCheckPath: "/health"}})
+	if len(hc.monitored) != maxMonitoredOrigins || len(hc.latest) != 0 || len(hc.lastSeen) != 0 {
+		t.Fatal("monitor capacity did not bound associated state")
+	}
+}
+
+func TestProbeResultForPreviousConfigIsDiscarded(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	hc := NewHealthChecker(logger.New("error", "json"), time.Minute)
+	defer hc.Stop()
+	id := uuid.New()
+	hc.latest[id.String()] = &models.Origin{ID: id, URL: srv.URL, HealthCheckPath: "/new"}
+	hc.checkOriginHealth(&models.Origin{ID: id, URL: srv.URL, HealthCheckPath: "/old"}, true)
+	if hc.IsHealthy(id.String()) {
+		t.Fatal("successful probe of old settings marked the new settings healthy")
+	}
+}

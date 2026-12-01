@@ -13,6 +13,8 @@ import (
 	"github.com/vantageedge/backend/pkg/logger"
 )
 
+const maxMonitoredOrigins = 4096
+
 type HealthChecker struct {
 	mu             sync.RWMutex
 	logger         *logger.Logger
@@ -24,7 +26,8 @@ type HealthChecker struct {
 	latest         map[string]*models.Origin // origin_id -> newest config seen by EnsureMonitored
 	lastSeen       map[string]time.Time      // origin_id -> last EnsureMonitored call that included it
 	idleAfter      time.Duration             // stop monitoring an origin no request has used for this long
-	stopChan       chan struct{}
+	ctx            context.Context
+	stop           context.CancelFunc
 }
 
 func NewHealthChecker(log *logger.Logger, interval time.Duration) *HealthChecker {
@@ -44,6 +47,7 @@ func NewHealthCheckerWithPolicy(log *logger.Logger, interval time.Duration, poli
 		}
 	}
 
+	ctx, stop := context.WithCancel(context.Background())
 	return &HealthChecker{
 		logger:         log,
 		checkInterval:  interval,
@@ -53,7 +57,8 @@ func NewHealthCheckerWithPolicy(log *logger.Logger, interval time.Duration, poli
 		latest:         make(map[string]*models.Origin),
 		lastSeen:       make(map[string]time.Time),
 		idleAfter:      30 * time.Minute,
-		stopChan:       make(chan struct{}),
+		ctx:            ctx,
+		stop:           stop,
 		client:         client,
 	}
 }
@@ -73,9 +78,19 @@ func (hc *HealthChecker) Start(origins []*models.Origin) {
 // routes gets exactly one monitoring goroutine, not one per route.
 func (hc *HealthChecker) EnsureMonitored(origins []*models.Origin) {
 	hc.mu.Lock()
+	if hc.ctx.Err() != nil {
+		hc.mu.Unlock()
+		return
+	}
 	var toStart []*models.Origin
 	for _, origin := range origins {
 		id := origin.ID.String()
+		if !hc.monitored[id] && (origin.HealthCheckPath == "" || len(hc.monitored) >= maxMonitoredOrigins) {
+			continue
+		}
+		if previous := hc.latest[id]; previous != nil && !sameProbe(previous, origin) {
+			delete(hc.healthStatuses, id)
+		}
 		hc.latest[id] = origin
 		hc.lastSeen[id] = time.Now()
 		if !hc.monitored[id] {
@@ -110,11 +125,11 @@ func (hc *HealthChecker) monitorOrigin(id string) {
 			return
 		}
 		hc.mu.Unlock()
-		hc.checkOriginHealth(origin)
+		hc.checkOriginHealth(origin, true)
 
 		timer := time.NewTimer(hc.intervalFor(origin))
 		select {
-		case <-hc.stopChan:
+		case <-hc.ctx.Done():
 			timer.Stop()
 			return
 		case <-timer.C:
@@ -133,7 +148,8 @@ func (hc *HealthChecker) intervalFor(origin *models.Origin) time.Duration {
 
 // Stop stops the health checker
 func (hc *HealthChecker) Stop() {
-	close(hc.stopChan)
+	hc.stop()
+	hc.client.CloseIdleConnections()
 }
 
 // IsHealthy checks if an origin is currently healthy
@@ -185,24 +201,31 @@ func (hc *HealthChecker) runHealthChecks(origins []*models.Origin) {
 
 	// Run initial checks
 	for _, origin := range origins {
-		hc.checkOriginHealth(origin)
+		hc.checkOriginHealth(origin, false)
 	}
 
 	for {
 		select {
-		case <-hc.stopChan:
+		case <-hc.ctx.Done():
 			return
 		case <-ticker.C:
 			for _, origin := range origins {
-				hc.checkOriginHealth(origin)
+				hc.checkOriginHealth(origin, false)
 			}
 		}
 	}
 }
 
 // checkOriginHealth checks health of a single origin and updates status
-func (hc *HealthChecker) checkOriginHealth(origin *models.Origin) {
-	ctx, cancel := context.WithTimeout(context.Background(), hc.checkTimeout)
+func sameProbe(a, b *models.Origin) bool {
+	return b != nil && a.URL == b.URL && a.HealthCheckPath == b.HealthCheckPath
+}
+
+func (hc *HealthChecker) checkOriginHealth(origin *models.Origin, monitored bool) {
+	if hc.ctx.Err() != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(hc.ctx, hc.checkTimeout)
 	defer cancel()
 
 	isHealthy := hc.CheckHealth(ctx, origin)
@@ -210,8 +233,12 @@ func (hc *HealthChecker) checkOriginHealth(origin *models.Origin) {
 	hc.mu.Lock()
 	defer hc.mu.Unlock()
 
-	oldStatus := hc.healthStatuses[origin.ID.String()]
-	hc.healthStatuses[origin.ID.String()] = isHealthy
+	id := origin.ID.String()
+	if hc.ctx.Err() != nil || (monitored && !sameProbe(origin, hc.latest[id])) {
+		return
+	}
+	oldStatus := hc.healthStatuses[id]
+	hc.healthStatuses[id] = isHealthy
 
 	if oldStatus != isHealthy {
 		if isHealthy {
