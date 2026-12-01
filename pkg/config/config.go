@@ -1,6 +1,7 @@
 package config
 
 import (
+	"flag"
 	"fmt"
 	"net"
 	"net/url"
@@ -279,6 +280,12 @@ func (c *Config) Validate() error {
 	}
 
 	return nil
+}
+
+// BindConfigSourceFlag lets startup commands override the environment default.
+func (c *Config) BindConfigSourceFlag(flags *flag.FlagSet) {
+	flags.StringVar(&c.Gateway.ConfigSource, "config-source", c.Gateway.ConfigSource,
+		"gateway configuration source: grpc or postgres")
 }
 
 // ConfigRPCEnabled resolves the configuration topology before listeners start.

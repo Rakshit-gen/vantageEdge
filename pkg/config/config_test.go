@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"flag"
+	"testing"
+)
 
 func TestConfigRPCMode(t *testing.T) {
 	for _, tt := range []struct {
@@ -41,5 +44,28 @@ func TestManagedHTTPPortFallback(t *testing.T) {
 	cfg, err = Load()
 	if err != nil || cfg.Gateway.Port != 8000 {
 		t.Fatalf("explicit port precedence failed: %+v, %v", cfg, err)
+	}
+}
+
+func TestConfigSourceFlagOverridesEnvironmentAndKeepsTLSValidation(t *testing.T) {
+	t.Setenv("GATEWAY_CONFIG_SOURCE", "grpc")
+	t.Setenv("CONTROL_PLANE_GRPC_ADDR", "")
+	t.Setenv("APP_ENV", "production")
+	t.Setenv("DB_SSLMODE", "require")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	flags := flag.NewFlagSet("gateway", flag.ContinueOnError)
+	cfg.BindConfigSourceFlag(flags)
+	if err := flags.Parse([]string{"--config-source=postgres"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.ConfigRPCEnabled(); err == nil {
+		t.Fatal("flag bypassed hostname verification requirement")
+	}
+	cfg.Database.SSLMode = "verify-full"
+	if enabled, err := cfg.ConfigRPCEnabled(); err != nil || enabled {
+		t.Fatalf("PostgreSQL mode got enabled=%v err=%v", enabled, err)
 	}
 }
