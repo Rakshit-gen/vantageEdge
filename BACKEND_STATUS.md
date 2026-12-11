@@ -189,18 +189,19 @@
 4. Rate limit effectiveness
 
 ### Performance (measured)
-Full pipeline via `make load-test` (`cmd/loadtest`), one gateway process,
-all services co-resident on a 10-core box (lower bounds). Medians of 3 runs:
+Full pipeline via `cmd/loadtest` on 5663a42, one gateway process, all
+services on one Apple M4. Medians of 3 runs, zero errors. Details and
+method in [BENCHMARKS.md](BENCHMARKS.md).
 
 | Path | Throughput | p50 | p99 |
 |------|-----------:|----:|----:|
-| Passthrough proxy | ~70k req/s | 0.8 ms | 2.7 ms |
-| Response cache hit (Redis) | ~37k req/s | 1.7 ms | 2.7 ms |
-| Rate-limited (Redis token bucket) | ~16k req/s | 3.7 ms | 7.3 ms |
+| Passthrough proxy | ~68k req/s | 0.8 ms | 3.0 ms |
+| Response cache hit (Redis) | ~60k req/s | 0.9 ms | 3.4 ms |
+| Rate-limited (Redis token bucket) | ~35k req/s | 1.6 ms | 5.6 ms |
 
-- Gateway overhead vs a direct origin call: **+0.5 ms p50 / +1.5 ms p99**.
+- Gateway overhead vs a direct origin call: **+0.5 ms p50 / +1.6 ms p99**.
 - Route/origin config change → gateway serving it (push invalidation):
-  **p50 ~2 ms, max <3.1 ms**.
+  **p50 ~2 ms, max 2.7 ms**.
 
 ### What Needs Completion for Production
 1. Full authentication implementation with Clerk
