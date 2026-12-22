@@ -189,9 +189,11 @@
 4. Rate limit effectiveness
 
 ### Performance (measured)
-Full pipeline via `cmd/loadtest` on 5663a42, one gateway process, all
-services on one Apple M4. Medians of 3 runs, zero errors. Details and
-method in [BENCHMARKS.md](BENCHMARKS.md).
+`cmd/loadtest` on 5663a42, one gateway process, all services on one
+Apple M4. Medians of 3 runs, zero errors. Each row is one route: the
+pass-through route has public auth with rate limiting and caching off,
+and the other two rows turn one of those on. Details and method in
+[BENCHMARKS.md](BENCHMARKS.md).
 
 | Path | Throughput | p50 | p99 |
 |------|-----------:|----:|----:|
